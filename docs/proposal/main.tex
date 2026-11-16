@@ -156,13 +156,13 @@ Chowa 等人 \cite{chowa2026} 綜述 108 篇 LLM agent 研究，將架構拆為�
 Toffaha 等人 \cite{toffaha2025} 回顧 2010--2025 年 52 篇以 ML 預測未到（no-show）的研究：最佳 AUC 0.75--0.95，未到行為依場域而異，並點名跨機構遷移學習為缺口。對本專題而言，未到與遲到是造成跳號與停滯的來源，模型須從燈號序列間接學到其影響。
 
 \subsubsection{等候心理與期望管理}
-Zhang 等人 \cite{zhang2023} 以 297 個情境實驗發現：告知的預期等待與實際最接近時滿意度最高，差 10 分鐘內仍顯著優於不告知，差 20 分鐘以上則無改善。設計準則：告知區間而非點估計，寧可略高估，且誤差超過約 20 分鐘就失去意義。
+Zhang 等人 \cite{zhang2023} 以 297 個情境實驗發現：告知的預期等待與實際最接近時滿意度最高，差 10 分鐘內仍顯著優於不告知，差 20 分鐘以上則無改善；同一團隊 2025 年在兒科門診的現場行為實驗 \cite{zhang2025} 進一步顯示，實際等候超過預期時，事先收到預期等待提示者的不滿比例仍顯著較低。設計準則：告知區間而非點估計，寧可略高估，且誤差超過約 20 分鐘就失去意義。
 
 \subsubsection{既有系統}
 臺中榮總 App \cite{vghtcapp}：依科別或個人查進度、掛號查詢顯示「預估報到時間」，但無叫號提醒與推播；臺北榮總 App \cite{vghtpeapp}：到診前 5 號提醒；全能掛號王 \cite{seedoctor}：跨院掛號與進度查詢；門診小幫手 \cite{docbot2020}：LINE 訂閱診號、接近時通知；看診進度助手 \cite{opdhelper}：收藏多個診間。共同點：全部以號碼為單位，沒有時間換算、不確定性或狀態變化時的主動通知。
 
 \subsection{Article Summary Table}
-表~\ref{tab:summary} 整理 12 篇核心文獻。
+表~\ref{tab:summary} 整理 13 篇核心文獻。
 
 \subsection{Existing Research $\rightarrow$ Limitations $\rightarrow$ Research Gap $\rightarrow$ Our Project}
 \textbf{Existing Research}：以即時佇列狀態為核心的樹模型、分位數與非對稱損失、conformal 校準、queue mining，以及叫號規則與病人心理的公開文件，都已成熟。
@@ -194,6 +194,7 @@ Zhang 等人 \cite{zhang2023} 以 297 個情境實驗發現：告知的預期等
 \cite{hasan2026} Hasan et al., arXiv & 2026 & 醫療預約 LLM agent & Function calling + RAG + 確定性護欄 & 預約流程、緊急偵測 & 680 情境 & 91.8\% 完成、96\% 安全合規 & 預印本；無規劃描述\\
 \cite{toffaha2025} Toffaha et al., Intell.-Based Med. & 2025 & 病人未到預測綜述 & LR、樹模型、集成、深度學習 & 未到行為依場域而異 & 52 篇（2010--2025） & 最佳 AUC 0.75--0.95；缺口：系統整合、遷移學習 & 綜述\\
 \cite{zhang2023} Zhang et al., BMC HSR & 2023 & 告知預期等待對滿意度的影響 & 情境實驗（非 ML） & 等候心理、期望管理 & 眼科門診 297 情境 & 最接近實際最佳；$\pm$10 分仍顯著；$\pm$20 分無效 & 假設情境；單院單醫師\\
+\cite{zou2026} Zou et al., JAMIA & 2026 & 公布等候預測對急診壅塞的影響 & 模擬：7 種預測法 $\times$ 4 種更新頻率 $\times$ 採用率 & 病人依資訊選擇醫院、放棄就診 & 香港 3 家急診就診紀錄校準 & 準確＋即時更新降低等候與放棄率；不準或滯後的資訊在高採用率時反而更糟 & 模擬研究；急診場域\\
 \bottomrule
 \end{tabularx}
 \end{table*}
@@ -216,7 +217,7 @@ Kingman 的 G/G/1 近似 \cite{hopp2011} 指出等待隨到達與服務時間的
 告知等待時低估比高估傷人 \cite{shin2024,pak2021,zhang2023}；但「幾點出門」晚了會過號，保守方向相反。\textit{設計}：「還要等多久」用 P50 附 P80；「幾點出門」用 P20 的叫號時間；評估分別看低估比例與過號率。
 
 \subsubsection{系統是開放的，人會對資訊反應}
-病人會遲到、未到、過號再回來 \cite{toffaha2025}；醫院主動改變順序 \cite{vghtpe2025}；告知資訊會改變期望 \cite{zhang2023}；一旦把預測告訴病人，到達行為就會改變。本專題觀測 3.7\% 的時刻現場人數超過剩餘號碼數（推測為過號重新報到者）。\textit{設計}：叫號規則與公告作為領域知識層輸入；不追求極致精度而求可信區間與重新通知；監測漂移；收集使用者回報形成回饋。
+病人會遲到、未到、過號再回來 \cite{toffaha2025}；醫院主動改變順序 \cite{vghtpe2025}；告知資訊會改變期望 \cite{zhang2023}；一旦把預測告訴病人，到達行為就會改變。Zou 等人 \cite{zou2026} 以香港三家急診資料校準的模擬顯示：準確且即時更新的等候資訊隨採用率上升而降低等候與放棄率，但不準或滯後的資訊在高採用率時反而使壅塞惡化。本專題觀測 3.7\% 的時刻現場人數超過剩餘號碼數（推測為過號重新報到者）。\textit{設計}：叫號規則與公告作為領域知識層輸入；不追求極致精度而求可信區間與重新通知；監測漂移；收集使用者回報形成回饋。
 
 \subsection{三個最重要的專業爭論}
 \subsubsection{排隊理論模型 vs.\ 資料驅動 ML}
@@ -343,7 +344,7 @@ A：嚴格依號碼最可預測，插隊可被策略性利用；B：醫院已將
 \end{algorithm}
 
 \subsection{Evaluation Plan}
-以收集器累積的真實燈號資料做時間序列回測（前期訓練、後期測試）。真值：號碼 $N$ 的叫號時間為該診次第一筆 $\mathit{cur\_seq}\geq N$ 的觀測時間（誤差 $\leq$60 秒）。基準線：(B0) 固定每號 3.2 分鐘；(B1) 號碼差 $\times$ 該醫師歷史平均；(B2) 文獻常用的滾動平均。指標：MAE、分位數損失（pinball loss）、P80 覆蓋率；面向病人的「過號率」（依建議出門時間到院仍晚於實際叫號的比例）、「平均空等分鐘」、「每次訂閱通知次數」。Final 階段以組員及親友進行兩週 LINE Bot 實際使用測試。
+以收集器累積的真實燈號資料做時間序列回測（前期訓練、後期測試）。真值：號碼 $N$ 的叫號時間為該診次第一筆 $\mathit{cur\_seq}\geq N$ 的觀測時間（誤差 $\leq$60 秒）。基準線：(B0) 固定每號 3.2 分鐘；(B1) 號碼差 $\times$ 該醫師歷史平均；(B2) 文獻常用的滾動平均。指標：MAE、分位數損失（pinball loss）、P80 覆蓋率；面向病人的「過號率」（依建議出門時間到院仍晚於實際叫號的比例）、「平均空等分鐘」、「每次訂閱通知次數」與「無效通知比例」（事後判定不需要的通知，即侵擾率）。Final 階段以組員及親友進行兩週 LINE Bot 實際使用測試。
 
 \subsection{Technical Feasibility}
 表~\ref{tab:feas} 列出現況。資料與基礎設施已就緒，模型為 CPU 可訓練的表格模型，介面為成熟的 LINE Messaging API。
@@ -393,6 +394,8 @@ LLM & 僅公告分類與解釋生成，呼叫短、可快取\\
 \bibitem{vghtcreg} 臺中榮民總醫院，網路預約掛號說明。https://register.vghtc.gov.tw/register/regDesc.jsp
 \bibitem{toffaha2025} K. Toffaha, M. C. E. Simsekler, M. A. Omar, and I. ElKebbi, ``Predicting patient no-shows using machine learning: A comprehensive review and future research agenda,'' \textit{Intelligence-Based Medicine}, vol. 11, 100229, 2025.
 \bibitem{zhang2023} H. Zhang, W.-M. Ma, J.-J. Zhu, \textit{et al.}, ``How to adjust the expected waiting time to improve patient's satisfaction?'' \textit{BMC Health Services Research}, vol. 23, 455, 2023.
+\bibitem{zhang2025} H. Zhang, J. Tian, Y. Shi, Y. Qian, X. Gao, and X. Zhai, ``Impact of expected waiting time on pediatric outpatient satisfaction: A behavioral experiment study,'' \textit{BMC Health Services Research}, 2025, doi:10.1186/s12913-025-12714-9.
+\bibitem{zou2026} C. Zou, Y. Zhang, H. Ouyang, and Z. Sun, ``Impact of announced wait time information on emergency department overcrowding mitigation: A simulation study,'' \textit{J. American Medical Informatics Association}, vol. 33, no. 6, pp. 1112--1120, 2026.
 \bibitem{vghtcapp} 臺中榮民總醫院行動服務 App，App Store，V2.6.6。
 \bibitem{vghtpeapp} 臺北榮總行動就醫服務 App，App Store。
 \bibitem{seedoctor} 全能掛號王 SeeDoctor，App Store。
