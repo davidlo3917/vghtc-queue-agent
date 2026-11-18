@@ -123,7 +123,15 @@ def make_samples(s, m, rate_global, rate_doctor):
             return
         elapsed = (t - t_first).total_seconds() / 60
         adv = c - c_first
+        # 發問當下的即時狀態（signal_check.py 和之後的模型用；基準線本身不用）
+        ip = bisect_right(pass_ts, t) - 1                                   # 最近一次燈號前進
+        i30 = bisect_right(pass_ts, t - timedelta(minutes=30)) - 1          # 30 分鐘前燈號在哪
         out.append({
+            "t": t, "sid": s.get("id"),          # 發問時間與診次，model.py 用來回頭算更多特徵
+            "since": (t - pass_ts[ip]).total_seconds() / 60 if ip >= 0 else None,
+            "adv30": his[ip] - his[i30] if i30 >= 0 else None,
+            "wait": o["wait"], "left": tot - c, "hour": t.hour,
+            "ncalls": j - ip,          # 從發問到答案之間燈號會前進幾次。未來資訊，只給 signal_check.py 算極限用
             "bucket": bucket, "actual": (pass_ts[j] - t).total_seconds() / 60, "pre": pre,
             "k": n - c, "S": curve_sum(m, c, n, tot),
             "g": rate_global, "d": rate_doctor(s["section"], o["doctor"]), "true": s["pace"],
@@ -343,7 +351,7 @@ def report(r):
 
 def selftest():
     t = datetime(2026, 11, 3, 8, 30)
-    ob = lambda minute, cur, tot=40: {"ts": t + timedelta(minutes=minute), "cur": cur, "tot": tot, "doctor": "甲"}
+    ob = lambda minute, cur, tot=40: {"ts": t + timedelta(minutes=minute), "cur": cur, "tot": tot, "doctor": "甲", "wait": 2}
     # 08:00 出現，08:30 起每 5 分鐘前進 1 號到 40 號，然後跳到 45（超過最末號）。5 分鐘是為了讓每 10 分鐘的發問剛好落在叫號那一刻
     obs = [ob(-30, 0)] + [ob(5 * i, 1 + i) for i in range(40)] + [ob(200, 45)]
     ps = passes(obs)
@@ -363,6 +371,10 @@ def selftest():
                 assert abs(predict(meth, x) - x["actual"]) < 1e-9, (meth, x)
     assert all(abs(predict("全院", x) - x["pre"] - x["k"] * 9.9) < 1e-9 for x in xs)
     assert all(abs(predict(ORACLE, x) - x["actual"]) < 1e-9 for x in xs)
+    # 即時狀態：每 5 分鐘叫一號、每 10 分鐘問一次，所以剛好問在叫號那一刻；滿 30 分鐘後這 30 分鐘前進了 6 號
+    post = [x for x in xs if x["bucket"] != "開診前"]
+    assert all(x["since"] == 0 and x["wait"] == 2 for x in post)
+    assert {x["adv30"] for x in post if x["elapsed"] >= 30} == {6}
     # 校正倍數：全院速度 9.9 是實際 5.0 的兩倍左右，所以開診後每一組的倍數都是 5 ÷ 9.9
     post = [x for x in xs if x["bucket"] != "開診前"]
     mult = ratio_mult(post, [predict("全院", x) for x in post], 50)
