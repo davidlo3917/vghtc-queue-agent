@@ -265,6 +265,17 @@ def report_quirks(sessions):
     if longest[1]:
         s = longest[1]
         print(f"  最長停滯 {longest[0]:.0f} 分鐘：{s['clinic_date']} {s['time_flag']} {s['section_name']} {s['room']} {s['doc'][1]}")
+    land, passed = Counter(), Counter()             # 每個號碼：燈號停在那一號的診次數 ÷ 經過那一號的診次數
+    for s in sessions:
+        nums = {c for _, c in s["calls"]}
+        if len(nums) >= 5:
+            for i in range(min(nums), max(nums) + 1):
+                passed[i] += 1
+                land[i] += i in nums
+    rng = lambda lo, hi, step=1: share(sum(land[i] for i in range(lo, hi + 1, step)), sum(passed[i] for i in range(lo, hi + 1, step)))
+    print("  號碼被叫到（燈號停在那一號，沒被跳過）的比例："
+          + "、".join(f"{lo}–{hi} 號 {rng(lo, hi)}" for lo, hi in ((2, 10), (11, 19), (20, 40), (41, 60), (61, 100)))
+          + f"；20–40 號裡偶數 {rng(20, 40, 2)}、奇數 {rng(21, 39, 2)}")
 
 
 def report_lifecycle(sessions):

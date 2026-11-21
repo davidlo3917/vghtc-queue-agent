@@ -5,7 +5,7 @@
 國立中興大學 人工智慧學位學程・課程「人工智慧與資訊安全」期末專題・指導教授：陳煥
 組員：羅志緯（5115050039）、鄭博仁（5115050003）、張佳筑（5115050030）
 
-> 目前階段：**Proposal（2026-11-02 繳交）**。收集器已於 2026-10-22 上線累積資料；Agent、模型與 LINE Bot 尚未實作。
+> 目前階段：**Proposal（2026-11-02 繳交）**。收集器已於 2026-10-22 上線累積資料；三週半資料的分析、基準線與實驗版模型已完成（週間日診）；Agent 與 LINE Bot 尚未實作。
 
 ## 這個專題在解什麼問題
 
@@ -31,7 +31,8 @@ VGHTC Queue Agent 只用醫院公開的看診進度 API（不登入、不碰個�
 | [`docs/proposal/VGHTC-Queue-Agent-Proposal.pdf`](docs/proposal/VGHTC-Queue-Agent-Proposal.pdf) | Proposal 完整版（IEEE 雙欄，9 頁） |
 | [`docs/proposal/VGHTC-Queue-Agent-Proposal-lean.pdf`](docs/proposal/VGHTC-Queue-Agent-Proposal-lean.pdf) | Proposal 精簡版（8 頁） |
 | [`docs/proposal/slides-src/`](docs/proposal/slides-src/) | Proposal 簡報原始檔（25 頁） |
-| [`collector/README.md`](collector/README.md) | 燈號收集器：API 欄位意義、資料怪癖、資料庫結構、部署 |
+| [`docs/proposal/VGHTC-Queue-Agent-Proposal.docx`](docs/proposal/VGHTC-Queue-Agent-Proposal.docx) | Proposal Word 版 |
+| [`collector/README.md`](collector/README.md) | 燈號收集器與資料分析的知識庫：API 欄位意義、資料怪癖、基準線與模型結果、資料庫結構、部署 |
 
 ## 目錄結構
 
@@ -41,9 +42,14 @@ vghtc-queue-agent/
 ├── DESIGN.md                 系統設計文件
 ├── collector/                燈號收集器（已上線）
 │   ├── vghtc_collector.py    純標準函式庫，每 60 秒全院一次，只存變化到 SQLite
+│   ├── analysis/             資料分析：first_look（重驗）、baseline（基準線）、
+│   │                         signal_check（訊號檢查）、model（梯度提升模型）、
+│   │                         extra_info 與 seq_model（點預測的最後確認）、
+│   │                         advice（出門規則重播、病人端指標）、
+│   │                         requeue（過號的人怎麼插回來、最晚報到時間）
 │   ├── dashboard/            監控網頁（Cloud Run + IAP）
 │   ├── deploy/               GCP 建置、安裝、部署、備份腳本
-│   └── docs/HANDOFF.md       收集器交接文件
+│   └── docs/HANDOFF.md       2026-10-26 的舊交接文件（內容以 collector/README.md 為準）
 └── docs/proposal/            Proposal 文件與簡報
     ├── main.tex / main-lean.tex   XeLaTeX 原始檔（build.sh 建置）
     ├── figures/              架構圖、流程圖（TikZ 原始檔 + PNG）、監控網頁截圖
@@ -52,7 +58,7 @@ vghtc-queue-agent/
     └── drafts/               撰寫過程的 Markdown 草稿（內容以 PDF 為準）
 ```
 
-預計於 Final 階段新增：`agent/`（監看迴圈、LINE Bot）、`model/`（特徵工程、LightGBM 分位數回歸、回測）、`notebooks/`（資料分析）。
+預計於 Final 階段新增：`agent/`（監看迴圈、LINE Bot）、`model/`（特徵工程、分位數回歸、回測）。資料分析與實驗版模型目前在 `collector/analysis/`，沒有另開 `notebooks/`。
 
 ## 資料來源
 
@@ -75,6 +81,22 @@ python vghtc_collector.py stats    # 資料庫概況
 
 正式環境部署在 GCP 免費層（自動重啟、每日備份、監控網頁），步驟見 [`collector/README.md`](collector/README.md)。
 
+### 資料分析
+
+```bash
+cd collector                             # <db> 是從 bucket 下載並解壓的備份
+python3 analysis/first_look.py <db>      # 欄位意義與統計特性重驗
+python3 analysis/baseline.py <db>        # 基準線，約 25 秒
+python3 analysis/signal_check.py <db>    # 訊號檢查，約 25 秒
+python3 analysis/model.py <db>           # 梯度提升模型，約 20 分鐘；需 numpy 與 scikit-learn 1.7 以上
+python3 analysis/extra_info.py <db>      # 點預測的最後確認，約 70 分鐘；另需 scipy
+python3 analysis/seq_model.py <db>       # 序列模型，約 70 分鐘；另需 PyTorch
+python3 analysis/requeue.py <db>         # 過號的人怎麼插回來、最晚報到時間，約 5 秒
+python3 analysis/advice.py <db>          # 出門規則重播與病人端指標，約 45 分鐘
+```
+
+下載備份的指令與結果解讀見 [`collector/README.md`](collector/README.md)。
+
 ### Proposal PDF
 
 ```bash
@@ -93,6 +115,10 @@ cd docs/proposal && ./build.sh    # 需 XeLaTeX + Noto CJK 字型
 | 項目 | 狀態 |
 |---|---|
 | 燈號收集器 | 2026-10-22 上線，GCP e2-micro，24/7 |
-| 累積資料 | 截至 10/29 共 5 個門診日、約 5.7 萬筆變化；完整門診日每天約 1.4–1.7 萬筆（10/27 16,736、10/28 15,871、10/29 14,301）。10/22 僅下午 5 小時、10/23 颱風日資料偏少、10/24–26 連假停診 |
+| 累積資料 | 截至 11/16 約 24.7 萬筆變化；完整門診日每天約 1.4–1.7 萬筆。排除 10/23 颱風特別門診、10/24 與 10/26 停診後有 4,014 個診次、約 11.4 萬次真叫號。10/22 僅下午 5 小時 |
 | Proposal 文件與簡報 | 完成 |
-| Agent／模型／LINE Bot | Final 階段 |
+| 資料分析與基準線 | 週間日診完成（2026-11-17）。基準線誤差中位 12.2 分鐘；調校後的梯度提升模型 10.7 分鐘、±10 分鐘內 48%、P80 涵蓋率 82%。點預測仍不準，瓶頸是資訊不夠 |
+| 點預測的最後確認 | 完成（2026-11-18）。試了加新資訊、換序列模型、集成、每天重訓，最好的組合只再好 1.3%，±10 分鐘內仍是 48%；誤差的七成來自停滯。已決定不以點預測為主要輸出，改提供什麼討論中 |
+| 病人端指標（過號率、空等分鐘、侵擾率） | 過號率與空等已量測（2026-11-18）：照直覺心算出門 47–77% 會過號；同樣 5% 過號率，照模型出門比持續盯著官網心算少空等 8–12 分鐘，比一開診就到少 67–104 分鐘。侵擾率尚未量測 |
+| 過號之後的等待與出門規則的目標 | 完成（2026-11-19）。官網規定過號後等兩個順號，資料符合，重新報到後等到兩個順號的中位約 14 分鐘。目標改成「到場後總等待最短、到的時候診可能已經關了的比例 ≤ 1%」，比 5% 過號率的設定少等 3–9 分鐘；這個目標下模型和調好的固定門檻互有輸贏。出門規則分成少等（固定門檻）與不過號（模型）兩種模式，並讀當天公告的最晚報到時間。最終數字待 11/17 以後的資料確認 |
+| Agent／LINE Bot／正式模型 | Final 階段 |

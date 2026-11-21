@@ -33,6 +33,7 @@
 - 醫師的歷史一律只用「發問那天以前」的診次（逐日往前滾），測試期也一樣，跟實際上線的情況相同。
 """
 import argparse
+import math
 import statistics as st
 from bisect import bisect_right
 from collections import defaultdict
@@ -96,8 +97,14 @@ def curve_sum(m, a, b, tot):
 
 # ---------- 出題 ----------
 
-def make_samples(s, m, rate_global, rate_doctor):
-    """一個診次的所有題目。rate_doctor(科別, 醫師) 回傳只用這天以前資料的分鐘／號。"""
+def bucket_of(k):
+    """還差 k 號算哪一組。HORIZONS 以外的 k（advice.py 逐分鐘重播時會問到）歸到比例上最接近的那一組。"""
+    return min(BUCKETS, key=lambda b: abs(math.log(k * k / (b[0] * b[1]))))[2]
+
+
+def make_samples(s, m, rate_global, rate_doctor, queries=None):
+    """一個診次的所有題目。rate_doctor(科別, 醫師) 回傳只用這天以前資料的分鐘／號。
+    queries = [(發問時間, 號碼)]：給了就只問這些（都要在第一次叫號之後），不照格點出題。"""
     ps = passes(s["obs"])
     real = [p for p in ps if p[3]]
     if not real:
@@ -127,7 +134,7 @@ def make_samples(s, m, rate_global, rate_doctor):
         ip = bisect_right(pass_ts, t) - 1                                   # 最近一次燈號前進
         i30 = bisect_right(pass_ts, t - timedelta(minutes=30)) - 1          # 30 分鐘前燈號在哪
         out.append({
-            "t": t, "sid": s.get("id"),          # 發問時間與診次，model.py 用來回頭算更多特徵
+            "t": t, "sid": s.get("id"), "n": n,  # 發問時間、診次、問的號碼，model.py 和 advice.py 用來回頭對資料
             "since": (t - pass_ts[ip]).total_seconds() / 60 if ip >= 0 else None,
             "adv30": his[ip] - his[i30] if i30 >= 0 else None,
             "wait": o["wait"], "left": tot - c, "hour": t.hour,
@@ -139,6 +146,12 @@ def make_samples(s, m, rate_global, rate_doctor):
             "today": elapsed / adv if adv > 0 and elapsed > 0 else None,
             "today_norm": elapsed / curve_sum(m, c_first, c, tot) if adv > 0 and elapsed > 0 else None,
         })
+
+    if queries is not None:
+        for t, n in queries:
+            c = his[bisect_right(pass_ts, t) - 1]
+            ask(t, c, n, 0.0, bucket_of(n - c))
+        return out, censored
 
     # 開診後：每 GRID_MIN 分鐘
     t = t_first
@@ -250,7 +263,7 @@ def run(path):
             if s["pace"] is not None:
                 hist[s["doc"]].append(s["pace"])
     return {"days": days, "skip": skip, "split": split, "sessions": sessions, "g": g, "m": m, "cal": cal, "test": test,
-            "censored": censored, "source": dict(source)}
+            "censored": censored, "source": dict(source), "sec_rate": sec_rate}
 
 
 def report(r):
