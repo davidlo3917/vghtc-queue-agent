@@ -17,6 +17,11 @@ extra_info.py 和 seq_model.py 的結論是點預測到頂。這支腳本改問�
         存檔記著資料庫的檔名和大小、--fast、分位數等設定，不一樣就停下來。
         ponytail: 它不知道程式改過。改了特徵、模型或重播（heavy() 裡面和它用到的東西）要自己刪掉存檔。
     python3 analysis/advice.py vghtc_calllight_<日期>.db --fast     # 抽 5% 的診次試跑，數字不能用
+    python3 analysis/advice.py 舊.db --save-picks frozen.json        # 把驗證期挑到的旋鈕存下來（凍結）
+    python3 analysis/advice.py 新.db --frozen frozen.json --test-days N   # 在沒看過的 N 天上確認：旋鈕全部照檔案，不看驗證期
+        凍結的是：每一節挑到的旋鈕編號，加上心算的係數（心算是固定公式，「差幾號就出門」要一模一樣）。
+        模型、全院統計、醫師歷史的係數照常用測試期以前的全部資料重新估（上線時也會這樣做），只有旋鈕不動。
+        範圍（P10 到 P80）的修正倍數不凍結。檔案裡的資料如果涵蓋到這次的測試期就停下來。
     python3 analysis/advice.py --selftest
 
 報告各節
@@ -64,6 +69,7 @@ extra_info.py 和 seq_model.py 的結論是點預測到頂。這支腳本改問�
 - ponytail: 現場沒人在等就當成立刻被叫，其實要等醫師看完手上那一位，最多低估一位病人的時間。
 """
 import argparse
+import json
 import math
 import os
 import pickle
@@ -117,11 +123,14 @@ def columns(raw_k, raw_doc, bk, gbm, mult):
     import numpy as np
     raw = {"心算": raw_k[:, None] * mult["心算"][None, :], "全院統計": raw_k[:, None] * mult["全院統計"][bk],
            "醫師歷史＋進度": raw_doc[:, None] * mult["醫師歷史＋進度"][bk], **gbm}
-    out = {}
-    for name, c in raw.items():
-        lo = np.sort(c[:, :len(QS)], axis=1)                 # 分位數模型偶爾會交叉（P5 比 P10 大），排回來
-        out[name] = np.column_stack([lo[:, :1] * f for f in SHRINK] + [lo, c[:, len(QS):]]).astype(np.float32)
-    return out
+    return {name: knob_cols(c) for name, c in raw.items()}
+
+
+def knob_cols(c):
+    """一個估法的原始矩陣（QS 各一欄＋P80）→ 旋鈕的欄位：前面補上比最低一格還保守的 SHRINK 幾格。"""
+    import numpy as np
+    lo = np.sort(c[:, :len(QS)], axis=1)                     # 分位數模型偶爾會交叉（P5 比 P10 大），排回來
+    return np.column_stack([lo[:, :1] * f for f in SHRINK] + [lo, c[:, len(QS):]]).astype(np.float32)
 
 
 def at(C, kappa):
@@ -286,7 +295,7 @@ def boot(a, b, ok, ses, n=BOOT):
 
 # ---------- 主流程 ----------
 
-def run(path, fast, cache=None):
+def run(path, fast, cache=None, save=None, frozen=None):
     import numpy as np
     T0 = time.time()
     tick = lambda msg: print(f"  …{msg}（{time.time() - T0:.0f} 秒）", flush=True)
@@ -404,7 +413,7 @@ def run(path, fast, cache=None):
                         "date": np.array([q[4] for q in ppl])}
         return R, Cv, Ct, yva, y_te, bk_te, kt, mult
 
-    key = (os.path.basename(path), os.path.getsize(path), fast, QS, SHRINK, HI, STEP, PACE, METHODS, rq.NEW)
+    key = (os.path.basename(path), os.path.getsize(path), fast, QS, SHRINK, HI, STEP, PACE, METHODS, rq.NEW, bl.TEST_DAYS)
     if cache and os.path.exists(cache):
         with open(cache, "rb") as fh:
             got = pickle.load(fh)
@@ -439,6 +448,23 @@ def run(path, fast, cache=None):
         Rw.update(base=col(0).astype(int), len=col(1).astype(int), dl_all=col(2), dl_stated=col(3), close_first=col(4),
                   close_last=col(5), known=col(6), zn=np.array(zn, dtype=float), late_lo=np.array(lo), late_hi=np.array(hi))
     Rv, Rt = R["val"], R["test"]
+    picks, fz = {}, None
+    if frozen:
+        with open(frozen, encoding="utf-8") as fh:
+            fz = json.load(fh)
+        if fz["資料到"] >= r["split"] or fz["fast"] != fast:
+            raise SystemExit(f"{frozen} 不能用：它的資料到 {fz['資料到']}，這次的測試期從 {r['split']} 起（凍結的設定不能看過測試期）；或者 --fast 不一致。")
+        M = np.array(fz["心算係數"])
+        mult["test"]["心算"] = M
+        Rt["C"]["心算"], Ct["心算"] = knob_cols((Rt["k"] * PACE)[:, None] * M[None, :]), knob_cols((kt * PACE)[:, None] * M[None, :])
+        print(f"【凍結模式】旋鈕全部讀自 {os.path.basename(frozen)}（用 {fz['資料庫']} 挑的，資料到 {fz['資料到']}），沒有用這次的驗證期挑。"
+              "下面寫「驗證期挑」的地方，都是那組凍結的設定；心算的係數也是當時的。")
+
+    def pk(key_, i):
+        """旋鈕的編號：平常用驗證期挑到的 i 並記下來（--save-picks 會存檔）；--frozen 時改用檔案裡的。"""
+        picks[key_] = fz["picks"][key_] if fz else int(i)
+        return picks[key_]
+
     print(f"重播：驗證期 {len(Rv['a0'])} 人（{len(Rv['actual'])} 列）、測試期 {len(Rt['a0'])} 人（{len(Rt['actual'])} 列），"
           f"測試期 {len(set(Rt['ses']))} 個診次。")
     p1 = lambda v: f"{100 * v:.1f}%"
@@ -451,7 +477,7 @@ def run(path, fast, cache=None):
     fl.section("1. 「最快還要多久」：說對的比例／下界中位（分鐘）。測試期，旋鈕用驗證期挑到出錯 ≤ 5%")
     body = []
     for name in METHODS:
-        i = pick([np.mean(yva < at(Cv[name], kappa)) for kappa in K], 0.05)
+        i = pk(f"1|{name}", pick([np.mean(yva < at(Cv[name], kappa)) for kappa in K], 0.05))
         L = at(Ct[name], K[i])
         pin = np.where(y_te >= L, 0.05 * (y_te - L), 0.95 * (L - y_te)).mean()
         body.append([name, label(K[i]), p1(np.mean(y_te >= L))] + [f"{p1(np.mean(y_te[bk_te == b] >= L[bk_te == b]))}／{np.median(L[bk_te == b]):.0f}"
@@ -473,7 +499,7 @@ def run(path, fast, cache=None):
             def stat(C, y, kappa):                           # （說錯的比例, 說得出口的比例）
                 said = at(C, kappa) >= X_
                 return (float(np.mean(y[said] < X_)) if said.any() else 0.0), float(np.mean(said[y >= X_]))
-            i = pick([stat(Cv[name], yva, kappa)[0] for kappa in K], 0.05)
+            i = pk(f"2|{name}|{X_}", pick([stat(Cv[name], yva, kappa)[0] for kappa in K], 0.05))
             te = np.array([stat(Ct[name], y_te, kappa) for kappa in K])
             x = np.maximum.accumulate(te[:, 0])
             row += [label(K[i]), p1(te[i, 0]), p1(te[i, 1]), p1(np.interp(0.05, x, te[:, 1])) if x[0] <= 0.05 <= x[-1] else "做不到"]
@@ -539,7 +565,7 @@ def run(path, fast, cache=None):
             row, kn, sm = [name], [name], [name]
             for T in TRAVEL:
                 c = ct[(name, T)]
-                i = chosen[(name, T, target)] = pick(cv[(name, T)][:, 0], target)
+                i = chosen[(name, T, target)] = pk(f"3|{name}|{T}|{target}", pick(cv[(name, T)][:, 0], target))
                 row.append(f"{p1(c[i, 0])}／{c[i, 1]:.0f} 分（{c[i, 2]:.0f}）")
                 kn.append(knob(name, i, T) + ("，驗證期做不到" if cv[(name, T)][0, 0] > target else ""))
                 x = np.maximum.accumulate(c[:, 0])
@@ -623,7 +649,7 @@ def run(path, fast, cache=None):
         tick("測試期的等待曲線算好了")
         names5 = [STATIC] + [v[0] for v in v5]
         allowed = lambda c: np.where(c[:, 5] <= max(GONE_CAP, c[:, 5].min()), c[:, 0], np.inf)      # 都超過就挑比例最低的
-        best = {(name, T): int(np.argmin(allowed(wv[(name, T)]))) for name in names5 for T in TRAVEL}
+        best = {(name, T): pk(f"5{tag}|{name}|{T}", np.argmin(allowed(wv[(name, T)]))) for name in names5 for T in TRAVEL}
         fixed = [("一開診就到場", lambda T: np.zeros(len(Rt["a0"])))] + [
             (f"不留餘裕的心算（每號 {c:g} 分）", lambda T, c=c: arrive(Rt["k"] * c, T, Rt)) for c in NAIVE] + [
             (f"模型，第 3 節過號率 {fl.pc(TARGETS[0])} 的設定", lambda T: arrive(at(Rt["C"]["模型"], K[chosen[("模型", T, TARGETS[0])]]), T, Rt))]
@@ -670,6 +696,11 @@ def run(path, fast, cache=None):
         for name, m in subsets + [("輪到的時間在 12:00／17:00（或公告的時間）以前", ~turn_late), ("在那之後", turn_late)]:
             body.append([name] + [f"{w5[('模型', T)][m & ok[T]].mean():.0f}／{w5[('心算，持續盯著官網', T)][m & ok[T]].mean():.0f}" for T in TRAVEL])
         fl.table(["範圍"] + [f"路程 {T} 分" for T in TRAVEL], body)
+    if save:
+        with open(save, "w", encoding="utf-8") as fh:
+            json.dump({"資料庫": os.path.basename(path), "資料到": max(s["clinic_date"] for s in r["sessions"]), "測試期起": r["split"], "fast": fast,
+                       "心算係數": mult["test"]["心算"].tolist(), "picks": picks}, fh, ensure_ascii=False, indent=1)
+        print(f"\n旋鈕存到 {save}（{len(picks)} 個）")
     print(f"\n總時間 {(time.time() - T0) / 60:.0f} 分鐘")
 
 
@@ -687,6 +718,7 @@ def selftest():
     nq = len(QS) + 1
     mult = {"心算": np.arange(1.0, nq + 1), "全院統計": np.ones((len(BK), nq)), "醫師歷史＋進度": np.ones((len(BK), nq))}
     got = columns(np.array([10.0]), np.array([20.0]), np.array([0]), {"模型": np.array([[5.0, 3] + list(range(6, 4 + len(QS))) + [30]])}, mult)
+    assert json.loads(json.dumps((np.arange(1.0, 4) / 3).tolist())) == (np.arange(1.0, 4) / 3).tolist()      # 凍結的係數存成 JSON 再讀回來不失真
     assert list(got["模型"][0]) == [0.75, 1.5, 2.25, 3, 5] + list(range(6, 4 + len(QS))) + [30] and list(got["心算"][0][:4]) == [2.5, 5, 7.5, 10]
     # 重播：兩個人。第一個人第 2 分鐘下界掉到 ≤ 3，那時實際還要 5 分鐘 → 沒過號、空等 2 分鐘；
     # 第二個人下界一直沒掉下來 → 沒等到通知就輪到，算過號
@@ -734,12 +766,17 @@ def main():
     ap.add_argument("--fast", action="store_true", help="只抽 5% 的診次試跑，確認流程會動；數字不能用")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--cache", help="訓練和重播的結果存在這個檔；檔案已經在就直接讀，只重算報告（改第 5 節的規則時用，約 5 分鐘）")
+    ap.add_argument("--save-picks", help="把驗證期挑到的旋鈕和心算的係數存成這個 JSON 檔（凍結設定用）")
+    ap.add_argument("--frozen", help="旋鈕讀這個 JSON 檔，不用驗證期挑。在沒看過的資料上確認時用")
+    ap.add_argument("--test-days", type=int, help=f"測試期 = 最後幾天（預設 {bl.TEST_DAYS}）。配合 --frozen，讓測試期剛好是沒看過的那幾天")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     if not a.db:
         ap.error("請給資料庫路徑，或用 --selftest")
-    run(a.db, a.fast, a.cache)
+    if a.test_days:
+        bl.TEST_DAYS = a.test_days
+    run(a.db, a.fast, a.cache, a.save_picks, a.frozen)
 
 
 if __name__ == "__main__":
