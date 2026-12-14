@@ -26,3 +26,7 @@ docs/proposal/figures/*_standalone.pdf
 
 # OS
 .DS_Store
+
+# Local working data: database backups and trained model bundles
+data/
+*.pkl
