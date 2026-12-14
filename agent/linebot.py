@@ -8,9 +8,16 @@
 只用標準函式庫（LINE 的 API 用 urllib 直接呼叫，沒有用 SDK）。規則都在 monitor.tick，這裡只負責問、存、送。
 
 使用者能說的話（Rich Menu 的按鈕送出同樣的文字）
-- 訂閱：一步一步問 哪一天哪個午別 → 診間 →（同診間有兩個科別時）哪一科 → 號碼 → 路程 →（第一次）提醒方式。
+- 訂閱：一步一步問 哪一天哪個午別 → 哪位醫師或哪個診間 →（同診間有兩個科別時）哪一科 → 號碼 → 路程 →（第一次）提醒方式。
+  病人記得的是醫師，不是診間號碼，所以可以打醫師的名字（打一部分也行）：官網上看得到這位醫師的診次就直接用；
+  還看不到（訂明天的、或還沒開診）就用他過去同一個星期幾、同一個午別最近一次的診間。用 12/11 以前的資料算，
+  這樣猜對的比例是 98.5%；猜錯的時候，當天診間出現的醫師名字不一樣，監看迴圈會發「看診醫師換成…」提醒。
   問完立刻判斷一次，該出門就直接寫在回覆裡。一個人可以同時有好幾個訂閱（最多 MAX_SUBS 個）；
   同一個診次再訂一次 = 改號碼或路程，會取代原本那一筆。
+- 表單（LIFF，agent/liff.html）：Rich Menu 的「訂閱」開一頁表單，日期、科別、醫師、號碼、路程、提醒方式一個畫面填完。
+  送出時表單用 liff.sendMessages 以使用者的身分在聊天室送一則「表單訂閱」開頭的文字，Bot 當成一般訊息收下來處理
+  （Bot.form），所以不用另外驗證身分，檢查和對話的訂閱共用。表單要的清單由 GET /liff/options 提供（Bot.options），
+  只有官網本來就公開的科別、醫師、診間，沒有任何使用者資料。打字的對話方式照舊能用。
 - 查詢：目前叫到幾號、還差幾號、最快多久。回覆不算推播則數，想看幾次都可以。
 - 我到了：不再發出門通知，燈號到了會說。　已叫到：結束訂閱，當成回報的真值。
 - 取消、換模式（所有訂閱一起換）、刪除我的資料、說明。
@@ -73,6 +80,9 @@ AP = {"A": "上午", "P": "下午"}
 MENU = ["訂閱", "查詢", "我到了", "已叫到", "取消"]
 API = "https://api.line.me/v2/bot/message/"
 NOCTX = {"pace": {}, "hist": {}}                  # 醫師歷史還沒算好時給 observe 用
+LOOKBACK = 35                                     # 用醫師名字找診間時，往回看幾天的紀錄
+ASK_ROOM = "看哪一位醫師？請輸入醫師的名字（例如 王小明），也可以輸入診間號碼（例如 127）。"
+ASK_N = "你的看診號是幾號？（掛號單、掛號成功的簡訊或醫院 App 上的號碼）"
 
 WELCOME = ("你好，這裡可以在臺中榮總門診看診當天提醒你什麼時候出門。\n\n"
            "按「訂閱」，告訴我診間、看診號和路程要幾分鐘，該出門的時候會通知你。\n\n"
@@ -126,6 +136,28 @@ def short(sub):
     return f"{d.month}/{d.day}{AP[sub['time_flag']]} {sub['room']}診 {sub['n']}號"
 
 
+def choose(choices, text):
+    """使用者按的按鈕是哪一個。text 已經轉成半形（norm），所以按鈕上的字也轉了再比（按鈕上有全形括號）。"""
+    return {norm(k): v for k, v in choices.items()}.get(text)
+
+
+def candidates(conn, date, flag, wall, now, like="%"):
+    """這個時段可以訂閱的診次 [{room, section, section_name, doctor, guess}]，like 是醫師名字的條件。
+    官網上看得到、還沒結束的（guess=False）；再加上還沒出現的，用同一位醫師過去 LOOKBACK 天內同一個星期幾、
+    同一個午別最近一次的診間（guess=True）。今天已經開診超過 NOTFOUND_MIN 分鐘的時段不猜：沒出現就是沒有。"""
+    seen = conn.execute("SELECT room, section, section_name, doctor, last_seen FROM sessions WHERE clinic_date=? AND time_flag=? "
+                        "AND first_seen<=? AND doctor LIKE ? ORDER BY id", (date, flag, iso(wall), like)).fetchall()
+    out = [dict(r, guess=False) for r in seen if (now - datetime.fromisoformat(r["last_seen"])).total_seconds() <= mo.GONE_MIN * 60]
+    if date == wall.date().isoformat() and wall.hour * 60 + wall.minute >= fl.OPENS[flag] + mo.NOTFOUND_MIN:
+        return out
+    day, have = datetime.fromisoformat(date), {(r["doctor"], r["section"]) for r in seen}
+    since, dow = (day - timedelta(days=LOOKBACK)).date().isoformat(), str((day.weekday() + 1) % 7)       # strftime('%w')：週日是 0
+    return out + [dict(r, guess=True) for r in conn.execute(
+        "SELECT room, section, section_name, doctor, max(clinic_date) FROM sessions WHERE time_flag=? AND strftime('%w', clinic_date)=? "
+        "AND clinic_date<? AND clinic_date>=? AND doctor LIKE ? GROUP BY doctor, section ORDER BY doctor", (flag, dow, date, since, like))
+        if (r["doctor"], r["section"]) not in have]
+
+
 def find(conn, date, flag, room, wall, section=None):
     """官網上到 wall 為止出現過的診次（同一個診間偶爾會掛兩個科別）。"""
     return conn.execute("SELECT id, section, section_name, doctor, last_seen FROM sessions WHERE clinic_date=?1 AND time_flag=?2 AND room=?3 "
@@ -143,6 +175,7 @@ class Bot:
         self.recent = {}           # {使用者: {今天結束的訂閱編號: 結束後回報過的種類}}，只放記憶體，每天清掉
         self.ctx = None            # 今天的醫師歷史（estimate.context_of），每天第一輪重算
         self.done = None           # 上一輪的「現在」，同一輪不跑兩次
+        self.opts = (None, b"")    # 表單要的清單，同一分鐘內只算一次
 
     # ---------- 讀收集器的資料 ----------
 
@@ -225,9 +258,12 @@ class Bot:
 
     def _handle(self, uid, text, wall):
         mine, today = st.active(self.db, uid), wall.date().isoformat()
-        if text in ("訂閱", "開始", "重新訂閱"):
+        if text in ("訂閱", "開始", "重新訂閱") or text.startswith("表單訂閱"):
+            self.talk.pop(uid, None)
             if len(mine) >= MAX_SUBS:
                 return [f"同時最多 {MAX_SUBS} 個訂閱。請先「取消」一個再訂閱。"], MENU
+            if text.startswith("表單訂閱"):
+                return self.form(uid, [x.strip() for x in text.split("\n")], wall)
             opts = whens(wall)
             self.talk[uid] = {"step": "when"}
             note = "" if wall.weekday() < 5 else "今天沒有支援的門診（目前只支援週一到週五的上午、下午診）。\n"
@@ -288,41 +324,44 @@ class Bot:
     def ask(self, uid, t, text, wall):
         """訂閱的問答，一次一步。答得不對就再問同一題。"""
         conn, step, today = es.ro(self.cdb), t["step"], wall.date().isoformat()
-        if step == "pick":
-            if text not in t["choices"]:
+        if step in ("pick", "doctor", "section"):
+            got = choose(t["choices"], text)
+            if got is None:
                 return ["請從下面選一個。"], list(t["choices"]) + ["取消"]
-            del self.talk[uid]
-            return self.act(uid, t["cmd"], st.one(self.db, t["choices"][text]), wall)
+            if step == "pick":
+                del self.talk[uid]
+                return self.act(uid, t["cmd"], st.one(self.db, got), wall)
+            if step == "doctor":
+                return self.picked(t, got)
+            t.update(step="n", section=got["section"], who=who(got))
+            return [f"第 {t['room']} 診{t['who']}。{ASK_N}"], []
         if step == "when":
             opts = whens(wall)
-            if text not in opts:
+            got = choose({k: (k, v) for k, v in opts.items()}, text)
+            if got is None:
                 return ["請從下面選一個診次。"], list(opts)
-            t.update(step="room", date=opts[text][0], flag=opts[text][1], when=text)
-            return [f"{text}。診間號碼是幾號？（掛號單或官網上的診間號碼，例如 127）"], []
+            t.update(step="room", date=got[1][0], flag=got[1][1], when=got[0])
+            return [f"{got[0]}。{ASK_ROOM}"], []
         if step == "room":
-            room = re.sub(r"[^0-9A-Z]", "", text.upper())
-            if not room or not conn.execute("SELECT 1 FROM sessions WHERE room=? LIMIT 1", (room,)).fetchone():
-                return [f"找不到第 {room or text} 診。請看掛號單或官網上的診間號碼，再輸入一次；不訂閱了請輸入「取消」。"], ["取消"]
+            room = re.sub(r"\s|第|診間|診|號", "", text).upper()
+            if not re.fullmatch(r"[0-9A-Z]+", room):             # 不是診間號碼：當成醫師的名字
+                return self.by_doctor(t, text, wall)
+            if not conn.execute("SELECT 1 FROM sessions WHERE room=? LIMIT 1", (room,)).fetchone():
+                return [f"找不到第 {room} 診。請再輸入一次醫師的名字或診間號碼；不訂閱了請輸入「取消」。"], ["取消"]
             rows, now = find(conn, t["date"], t["flag"], room, wall), self.clock(conn, wall)[0]
             live = [r for r in rows if (now - datetime.fromisoformat(r["last_seen"])).total_seconds() <= mo.GONE_MIN * 60]
             late = t["date"] == today and wall.hour * 60 + wall.minute >= fl.OPENS[t["flag"]] + mo.NOTFOUND_MIN
             if rows and not live or not rows and late:
                 why = "已經結束了" if rows else "官網上沒有叫號資料"
                 return [f"{t['when']}第 {room} 診{why}。診間號碼不對的話請再輸入一次；不訂閱了請輸入「取消」。"], ["取消"]
-            t.update(room=room, section=None, who="")
+            t.update(room=room, section=None, who="", doctor=None, guess=False)
             if len(live) > 1:                                # 同一個診間掛了兩個科別：問是哪一科
                 t.update(step="section", choices={who(r)[1:-1][:20]: r for r in live})
                 return [f"第 {room} 診{t['when']}有兩個科別，你掛的是哪一個？"], list(t["choices"])
             if live:
                 t["who"] = who(live[0])
             t["step"] = "n"
-            return [f"第 {room} 診{t['who']}。你的看診號是幾號？"], []
-        if step == "section":
-            if text not in t["choices"]:
-                return ["請從下面選一個。"], list(t["choices"])
-            r = t.pop("choices")[text]
-            t.update(step="n", section=r["section"], who=who(r))
-            return [f"第 {t['room']} 診{t['who']}。你的看診號是幾號？"], []
+            return [f"第 {room} 診{t['who']}。{ASK_N}"], []
         if step == "n":
             n = number(text, MAX_N)
             if n is None:
@@ -357,6 +396,71 @@ class Bot:
             return [f"提醒方式改成「{text}」，進行中的訂閱也一起改。"], MENU
         return self.subscribe(uid, t, text, wall)
 
+    def by_doctor(self, t, text, wall):
+        """用醫師的名字找診間（規則見檔案開頭）。"""
+        conn, name = es.ro(self.cdb), re.sub(r"醫師|醫生|大夫|\W|_", "", text)
+        if not name:
+            return [ASK_ROOM], ["取消"]
+        day, like = datetime.fromisoformat(t["date"]), f"%{name}%"
+        since = (day - timedelta(days=LOOKBACK)).date().isoformat()
+        rows = candidates(conn, t["date"], t["flag"], wall, self.clock(conn, wall)[0], like)
+        if not rows:
+            seen = conn.execute("SELECT DISTINCT strftime('%w', clinic_date) w, time_flag FROM sessions WHERE time_flag IN ('A','P') AND clinic_date<=? "
+                                "AND clinic_date>=? AND doctor LIKE ? AND w BETWEEN '1' AND '5' ORDER BY w, time_flag LIMIT 8", (t["date"], since, like)).fetchall()
+            hint = ("最近的門診在：" + "、".join(f"週{'日一二三四五六'[int(w)]}{AP[f]}" for w, f in seen) + "。") if seen else "請確認名字有沒有打錯。"
+            return [f"找不到「{name}」醫師{t['when']}的門診。{hint}\n請再輸入一次醫師的名字或診間號碼；不訂閱了請輸入「取消」。"], ["取消"]
+        if len(rows) > 12:
+            return [f"名字裡有「{name}」的醫師太多了，請輸入完整的名字。"], ["取消"]
+        if len(rows) > 1:
+            t.update(step="doctor", choices={f"{r['doctor']} {r['section_name'] or ''} {r['room']}診"[:20]: r for r in rows})
+            return ["是哪一位？"], list(t["choices"]) + ["取消"]
+        return self.picked(t, rows[0])
+
+    def picked(self, t, r):
+        """用名字找到的那一個診次。官網上看得到的就認定那個科別；用過去的紀錄猜的只記診間，並記下醫師的名字，
+        當天診間出現別的醫師時監看迴圈會提醒。"""
+        t.update(step="n", room=r["room"], section=None if r["guess"] else r["section"], who=who(r), doctor=r["doctor"], guess=r["guess"])
+        if r["guess"]:
+            return [f"{r['doctor']}醫師（{r['section_name']}），依過去的紀錄，{t['when']}在第 {r['room']} 診。\n{ASK_N}"], []
+        return [f"第 {r['room']} 診{t['who']}。{ASK_N}"], []
+
+    def options(self, wall):
+        """表單要的清單（JSON 的位元組）：每個可以訂閱的時段有哪些醫師、在哪個診間。沒有醫師可選的時段不列。"""
+        key = wall.replace(second=0, microsecond=0)
+        if self.opts[0] != key:
+            conn = es.ro(self.cdb)
+            now, group = self.clock(conn, wall)[0], dict(conn.execute("SELECT code, group_name FROM sections").fetchall())
+            slots = [{"label": label, "doctors": [
+                {"d": r["doctor"], "s": r["section_name"] or "", "g": group.get(r["section"]) or "其他", "r": r["room"], "guess": r["guess"]}
+                for r in candidates(conn, date, flag, wall, now) if r["doctor"]]} for label, (date, flag) in whens(wall).items()]
+            body = {"slots": [x for x in slots if x["doctors"]], "travels": TRAVELS, "modes": list(es.MODES)}
+            self.opts = (key, json.dumps(body, ensure_ascii=False).encode())
+        return self.opts[1]
+
+    def form(self, uid, lines, wall):
+        """表單送出的訂閱（liff.html 的 send()）。六行：表單訂閱／時段／醫師（科別）第 N 診／號碼／路程／提醒方式。
+        這是使用者送來的文字，每一項都重新檢查；診次要在現在的清單裡，號碼的檢查和對話共用。"""
+        bad = ["表單的內容看不懂。請重新開啟表單再送一次，或輸入「訂閱」用對話的方式。"], MENU
+        lines = [x for x in lines if x]
+        m = re.fullmatch(r"(.+?)\((.*)\)第 ?(\S+?) ?診", lines[2]) if len(lines) == 6 else None      # 全形括號已經被 norm 轉成半形
+        if not m:
+            return bad
+        got, n, travel, mode = choose({k: (k, v) for k, v in whens(wall).items()}, lines[1]), number(lines[3], MAX_N), number(lines[4], MAX_TRAVEL), lines[5]
+        if got is None or n is None or travel is None or mode not in es.MODES:
+            return bad
+        conn, (when, (date, flag)) = es.ro(self.cdb), got
+        rows = [r for r in candidates(conn, date, flag, wall, self.clock(conn, wall)[0])
+                if (norm(r["doctor"] or ""), norm(r["section_name"] or ""), r["room"]) == (m[1], m[2], m[3])]
+        if not rows:
+            return ["這個診次現在不在清單裡（可能已經結束，或換了診間）。請重新開啟表單再選一次。"], MENU
+        t = self.talk[uid] = {"date": date, "flag": flag, "when": when}
+        self.picked(t, rows[0])
+        out = self.ask(uid, t, str(n), wall)                 # 號碼那一步：已經過號就停在這裡，使用者可以接著用對話回答
+        if t["step"] != "travel":
+            return out
+        t["travel"] = travel
+        return self.subscribe(uid, t, mode, wall)
+
     def subscribe(self, uid, t, mode, wall):
         del self.talk[uid]
         old = [x for x in st.active(self.db, uid)             # 同一個診次再訂一次 = 改號碼或路程，取代原本那一筆
@@ -364,12 +468,16 @@ class Bot:
         for x in old:
             st.save(self.db, x["id"], x["state"], [], iso(wall), done=True)
         sid = st.subscribe(self.db, uid, t["date"], t["flag"], t["room"], t["n"], t["travel"], mode, iso(wall), t["section"])
+        if t["doctor"]:                                      # 記下醫師：診間出現的醫師不一樣時 monitor.tick 會發「看診醫師換成…」
+            st.save(self.db, sid, {"doctor": t["doctor"]}, [], iso(wall))
         sub = next(x for x in st.active(self.db, uid) if x["id"] == sid)
         lines = [f"已訂閱：{label(sub)}{t['who']}，路程 {t['travel']} 分鐘，{mode}。", "該出門的時候會通知你。到診間後請按「我到了」，看完診按「已叫到」。"]
         if old:
             lines.append(f"原本 {label(old[-1])} 的提醒已經取消。")
         if t["note"].strip():
             lines.append(t["note"].strip())
+        if t["guess"]:
+            lines.append(f"診間是依 {t['doctor']} 醫師過去的門診推測的。當天如果第 {t['room']} 診不是這位醫師，會通知你。")
         if po.arrive(sub) is None:
             lines.append("這個診間不一定照表定時間開診（或你的號碼比較後面），開始叫號之前不會有出門通知，請自己留意。")
         if not 5 <= t["travel"] <= 60:
@@ -484,6 +592,8 @@ def serve(cdb, bundle, sdb, port):
     if not (secret and token):
         raise SystemExit("要先設定環境變數 LINE_CHANNEL_SECRET 和 LINE_CHANNEL_ACCESS_TOKEN。")
     bot = Bot(cdb, es.load(bundle), sdb, pusher(token), quota(token))
+    with open(os.path.join(HERE, "liff.html"), encoding="utf-8") as fh:      # 表單頁面；LIFF_ID 不是機密，只是 LINE 給這個表單的編號
+        page = fh.read().replace("__LIFF_ID__", os.environ.get("LIFF_ID", "")).encode()
 
     def on_event(ev):
         src = ev.get("source", {})
@@ -502,13 +612,21 @@ def serve(cdb, bundle, sdb, port):
         call(token, "reply", {"replyToken": ev["replyToken"], "messages": messages(texts, quick)})
 
     class Hook(BaseHTTPRequestHandler):
-        def answer(self, code):
+        def answer(self, code, body=b"", ctype="text/plain"):
             self.send_response(code)
-            self.send_header("Content-Length", "0")
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            self.wfile.write(body)
             self.wfile.flush()
 
         def do_GET(self):
+            path = self.path.split("?")[0].rstrip("/")
+            if path == "/liff":
+                return self.answer(200, page, "text/html; charset=utf-8")
+            if path == "/liff/options":
+                return self.answer(200, bot.options(datetime.now(TZ)), "application/json; charset=utf-8")
             self.answer(200)
 
         def do_POST(self):
@@ -553,7 +671,7 @@ def chat(cdb, bundle, at):
             return print()
         skip = re.fullmatch(r"\+(\d+)", line)
         if line and not skip:
-            texts, quick = bot.handle("chat", line, wall)
+            texts, quick = bot.handle("chat", line.replace("\\n", "\n"), wall)      # 表單的訊息有好幾行：打 \\n 代表換行
             print("\n".join("  " + x for t in texts for x in t.split("\n")) + (f"\n  〔{'｜'.join(quick)}〕" if quick else ""))
         for _ in range(int(skip[1]) if skip else 1):
             wall += timedelta(minutes=1)
@@ -595,7 +713,9 @@ def selftest():
         CREATE TABLE sessions (id INTEGER PRIMARY KEY, clinic_date, time_flag, room, section, section_name, room_place, doctor, notice, first_seen, last_seen);
         CREATE TABLE observations (id INTEGER PRIMARY KEY, session_id, ts, seen_since, cur_seq, tot_seq, cur_waiting, delay_waiting, max_delay_seq, doctor, reg_seq, case_no, finish_code);
         CREATE TABLE notice_changes (id INTEGER PRIMARY KEY, session_id, ts, notice);
-        CREATE TABLE polls (id INTEGER PRIMARY KEY, started_at, finished_at, sections_ok, sections_fail, records, changes, failed_sections);""")
+        CREATE TABLE polls (id INTEGER PRIMARY KEY, started_at, finished_at, sections_ok, sections_fail, records, changes, failed_sections);
+        CREATE TABLE sections (code TEXT PRIMARY KEY, name, group_name, updated_at);
+        INSERT INTO sections VALUES ('GI', '胃腸肝膽科', '內科系門診', NULL);""")
     poll = lambda t: c.execute("INSERT INTO polls (started_at, finished_at, records) VALUES (?,?,1)", (iso(t), iso(t))) and c.commit()
     sess = lambda sid, room, sec, t0, t1, d="2026-11-23": c.execute(
         "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?)", (sid, d, "A", room, sec, sec + "科", "", "王" + sec, None, iso(t0), iso(t1))) and c.commit()
@@ -604,6 +724,11 @@ def selftest():
     sess(1, "127", "CV", at(8, 0, 20), at(12, 0, 20), "2026-11-20")
     sess(2, "2892", "ORT", at(8, 0), at(12, 0))
     sess(3, "2892", "PEDO", at(8, 0), at(12, 0))
+    doc = lambda sid, room, name, t0, d: c.execute("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                                   (sid, d, "A", room, "GI", "胃腸肝膽科", "", name, None, iso(t0), iso(t0 + timedelta(hours=4)))) and c.commit()
+    doc(20, "301", "陳大文", at(8, 0, 16), "2026-11-16")                         # 上週一上午：陳大文在 301，陳小華在 302
+    doc(21, "302", "陳小華", at(8, 0, 16), "2026-11-16")
+    doc(22, "305", "陳大文", at(8, 0, 19), "2026-11-19")                         # 週四上午他在別的診間
     pushed = []
     bot = Bot(path, None, ":memory:", lambda to, texts: pushed.append((to, texts)) or True)
     bot.ctx = dict(NOCTX, today="2026-11-23")
@@ -614,6 +739,16 @@ def selftest():
     assert say("你好", at(7, 20))[0] == [HELP] and "沒有進行中" in say("查詢", at(7, 20))[0][0]
     assert say("訂閱", at(7, 20))[1][0] == "今天上午" and "請從下面" in say("後天", at(7, 20))[0][0]
     assert "診間號碼" in say("今天上午", at(7, 20))[0][0] and "找不到第 9999 診" in say("9999", at(7, 20))[0][0]
+    # 用醫師的名字找診間。找不到：講他最近在哪幾個時段；名字只打一部分、有好幾位：問是哪一位
+    texts, _ = say("王CV 醫師", at(7, 20))
+    assert "找不到「王CV」醫師今天上午的門診。最近的門診在：週五上午。" in texts[0] and "請確認名字" in say("張三", at(7, 20))[0][0]
+    texts, quick = say("陳", at(7, 20))
+    assert texts == ["是哪一位？"] and quick == ["陳大文 胃腸肝膽科 301診", "陳小華 胃腸肝膽科 302診", "取消"]
+    assert "請從下面選" in say("第一個", at(7, 20))[0][0]
+    texts, _ = say(quick[0], at(7, 20))                                      # 官網上還看不到：用上週一上午的診間（不是週四的 305）
+    assert "陳大文醫師（胃腸肝膽科），依過去的紀錄，今天上午在第 301 診" in texts[0] and bot.talk["U1"]["step"] == "n"
+    for text in ("訂閱", "今天上午"):                                        # 重來一次，下面改用診間號碼訂閱
+        say(text, at(7, 20))
     assert "看診號" in say("第１２７診", at(7, 20))[0][0] and "請輸入看診號" in say("不知道", at(7, 20))[0][0]
     assert say("8號", at(7, 20))[1][3] == "30 分鐘" and "1 到 180" in say("很遠", at(7, 20))[0][0] and "1 到 180" in say("1.5小時", at(7, 20))[0][0]
     assert say("120", at(7, 20)) == ([ASK_MODE], ["少等", "不過號"]) and "請選" in say("隨便", at(7, 20))[0][0]
@@ -665,6 +800,46 @@ def selftest():
     assert "已經結束了" in say("127", at(9, 0))[0][0]
     c.execute("INSERT INTO sessions VALUES (9,'2026-11-20','A','55','X','X科','','王',NULL,?,?)", (iso(at(8, 0, 20)), iso(at(9, 0, 20)))) and c.commit()
     assert "官網上沒有叫號資料" in say("55", at(9, 30))[0][0] and say("取消", at(9, 30))[0] == ["好，這次先不訂閱。"]
+    # 表單：清單裡有今天看得到的和依過去紀錄猜的；送出的六行文字照樣每一項都檢查
+    o = json.loads(bot.options(at(7, 30)))
+    assert [x["label"] for x in o["slots"]] == ["今天上午"] and o["travels"] == list(TRAVELS) and o["modes"] == ["少等", "不過號"]
+    assert {"d": "陳大文", "s": "胃腸肝膽科", "g": "內科系門診", "r": "301", "guess": True} in o["slots"][0]["doctors"]
+    assert not any(x["r"] == "305" for x in o["slots"][0]["doctors"])           # 週四的診間不會出現在週一
+    sent = "表單訂閱\n今天上午\n陳大文（胃腸肝膽科）第 301 診\n12 號\n路程 20 分鐘\n不過號"      # liff.html 的 message() 送的就是這樣
+    texts, _ = say(sent, at(7, 30), "U5")
+    assert "已訂閱：11/23（一）上午 第 301 診 12 號（胃腸肝膽科 陳大文醫師），路程 20 分鐘，不過號" in texts[0] and "過去的門診推測" in texts[0]
+    assert subs("U5")[0]["state"]["doctor"] == "陳大文" and st.mode_of(bot.db, "U5") == "不過號" and "U5" not in bot.talk
+    assert "看不懂" in say("表單訂閱\n今天上午\n陳大文", at(7, 30), "U5")[0][0]
+    assert "看不懂" in say(sent.replace("12 號", "0 號"), at(7, 30), "U5")[0][0] and "看不懂" in say(sent.replace("不過號", "隨便"), at(7, 30), "U5")[0][0]
+    assert "不在清單裡" in say(sent.replace("301", "999"), at(7, 30), "U5")[0][0] and len(subs("U5")) == 1
+    say("取消", at(7, 30), "U5")
+    # 按鈕上有全形括號（下週一的診次）：使用者的字被轉成半形之後還是要認得
+    assert "看哪一位醫師" in say("訂閱", at(9, 0, 27), "U5")[0][0] or "看哪一位醫師" in say("11/30（一）上午", at(9, 0, 27), "U5")[0][0]
+    say("取消", at(9, 0, 27), "U5")
+
+    # 用名字訂閱（診間是猜的）：記下醫師；當天那個診間出現別的醫師 → 提醒
+    for text in ("訂閱", "今天上午", "陳大文", "9", "30"):
+        texts, _ = say(text, at(8, 41), "U4")
+    for text in ("少等",):
+        texts, _ = say(text, at(8, 41), "U4")
+    assert "第 301 診 9 號（胃腸肝膽科 陳大文醫師）" in texts[0] and "依 陳大文 醫師過去的門診推測" in texts[0]
+    assert subs("U4")[0]["state"]["doctor"] == "陳大文" and subs("U4")[0]["section"] is None
+    doc(23, "301", "林小美", at(8, 30), "2026-11-23")
+    obs(23, at(8, 39), 0)
+    c.execute("UPDATE observations SET doctor='林小美' WHERE session_id=23") and c.commit()
+    c.execute("UPDATE sessions SET last_seen=? WHERE id=23", (iso(at(8, 42)),)) and c.commit()
+    n = len(pushed)
+    poll(at(8, 42))
+    bot.step(at(8, 42))
+    assert any(to == "U4" and "看診醫師換成 林小美 醫師" in t[0] for to, t in pushed[n:]), pushed[n:]
+    say("取消", at(8, 42), "U4")
+    # 官網上看得到的：直接用那個診次，認定科別。名字符合好幾位就問
+    for text in ("訂閱", "今天上午"):
+        say(text, at(8, 42), "U4")
+    assert say("王", at(8, 42), "U4")[1] == ["王ORT ORT科 2892診", "王PEDO PEDO科 2892診", "王CV CV科 127診", "取消"]
+    assert "第 2892 診（PEDO科 王PEDO醫師）" in say("王PEDO PEDO科 2892診", at(8, 42), "U4")[0][0] and bot.talk["U4"]["section"] == "PEDO"
+    say("取消", at(8, 42), "U4")
+
     # 資料延遲：只講一次。同一個診間兩個科別：問是哪一科，訂閱記住科別
     for text in ("訂閱", "今天上午", "2892"):
         texts, quick = say(text, at(8, 42))

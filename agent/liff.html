@@ -1,0 +1,221 @@
+<!doctype html>
+<!--
+訂閱出門提醒的表單（LIFF）。由 agent/linebot.py 在 /liff/ 提供，__LIFF_ID__ 在那裡換成真的編號。
+- 清單（哪個時段有哪些醫師、在哪個診間）從 options 讀，只有官網本來就公開的資料。
+- 送出：用 liff.sendMessages 以使用者的身分在聊天室送一則「表單訂閱」開頭的六行文字，Bot 收到後處理並回覆
+  （linebot.py 的 Bot.form；那六行的格式兩邊要一致）。這一頁不送任何資料到別的地方。
+- 只在 LINE 裡、從聊天室開啟時才能送出；其他情況顯示說明，不讓人白填。
+- 字和按鈕都放大，給年長的使用者用。只用瀏覽器內建的東西，沒有框架。
+-->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>設定出門提醒</title>
+<style>
+  :root { --green: #06C755; --ink: #1c2530; --soft: #5f6b76; --line: #cfd6dd; --bg: #f4f6f8; --warn: #b3261e; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 560px; padding: 16px 16px 120px; background: var(--bg); color: var(--ink); font: 18px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  h1 { font-size: 24px; margin: 4px 0 4px; }
+  .sub { color: var(--soft); font-size: 15px; margin: 0 0 16px; }
+  section { background: #fff; border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  h2 { font-size: 19px; margin: 0 0 12px; }
+  h2 b { display: inline-block; width: 30px; height: 30px; line-height: 30px; text-align: center; border-radius: 50%; background: var(--ink); color: #fff; font-size: 17px; margin-right: 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 10px; }
+  .chips button { flex: 1 1 28%; min-height: 54px; padding: 8px 10px; border: 2px solid var(--line); border-radius: 12px; background: #fff; color: var(--ink); font-size: 18px; }
+  .chips button.on { border-color: var(--green); background: #e8f9ef; font-weight: 700; }
+  select, input[type=number], input[type=text] { width: 100%; min-height: 54px; padding: 10px 12px; border: 2px solid var(--line); border-radius: 12px; background: #fff; color: var(--ink); font-size: 19px; }
+  select:focus, input:focus { outline: none; border-color: var(--green); }
+  label.f { display: block; font-size: 16px; color: var(--soft); margin: 12px 0 6px; }
+  label.f:first-of-type { margin-top: 0; }
+  .hint { color: var(--soft); font-size: 15px; margin: 8px 0 0; }
+  .mode { display: block; border: 2px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
+  .mode.on { border-color: var(--green); background: #e8f9ef; }
+  .mode input { width: 22px; height: 22px; vertical-align: -4px; margin-right: 8px; accent-color: var(--green); }
+  .mode b { font-size: 20px; }
+  .mode span { display: block; color: var(--soft); font-size: 15px; margin: 4px 0 0 34px; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: #fff; border-top: 1px solid var(--line); }
+  #go { width: 100%; min-height: 58px; border: 0; border-radius: 14px; background: var(--green); color: #fff; font-size: 21px; font-weight: 700; }
+  #go:disabled { background: #b8c1c9; }
+  #msg { color: var(--warn); font-size: 16px; margin: 0 0 8px; min-height: 0; }
+  #notice { background: #fff4e5; border: 1px solid #f0c98a; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; font-size: 16px; display: none; }
+</style>
+</head>
+<body>
+<h1>設定出門提醒</h1>
+<p class="sub">填好送出，該出門的時候會用 LINE 通知你。</p>
+<div id="notice"></div>
+
+<section>
+  <h2><b>1</b>哪一天看診</h2>
+  <div class="chips" id="slots"></div>
+</section>
+
+<section>
+  <h2><b>2</b>看哪一位醫師</h2>
+  <label class="f" for="sec">科別</label>
+  <select id="sec"></select>
+  <label class="f" for="doc">醫師</label>
+  <select id="doc"></select>
+  <label class="f" for="find">不知道科別？直接打醫師的名字</label>
+  <input type="text" id="find" placeholder="例如 王小明" autocomplete="off">
+  <p class="hint" id="docnote"></p>
+</section>
+
+<section>
+  <h2><b>3</b>你的看診號</h2>
+  <input type="number" id="n" inputmode="numeric" min="1" max="500" placeholder="例如 35">
+  <p class="hint">掛號單、掛號成功的簡訊或醫院 App 上的號碼。</p>
+</section>
+
+<section>
+  <h2><b>4</b>從出門到診間門口要幾分鐘</h2>
+  <div class="chips" id="travels"></div>
+  <label class="f" for="travel">或自己輸入分鐘數（包含停車、走路）</label>
+  <input type="number" id="travel" inputmode="numeric" min="1" max="180" placeholder="例如 25">
+</section>
+
+<section>
+  <h2><b>5</b>提醒方式</h2>
+  <label class="mode"><input type="radio" name="mode" value="少等"><b>少等</b>
+    <span>晚一點叫你出門，到場後等得比較短。大約 10 次有 1 次到的時候已經過號。</span></label>
+  <label class="mode"><input type="radio" name="mode" value="不過號"><b>不過號</b>
+    <span>早一點叫你出門，大約 20 次有 1 次過號。到場後通常多等 5 到 10 分鐘。</span></label>
+  <p class="hint">過號的話，重新插卡報到後要再等兩個順號（通常 15 分鐘左右）。</p>
+</section>
+
+<div id="bar"><p id="msg"></p><button id="go" disabled>送出</button></div>
+
+<script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script>
+const LIFF_ID = "__LIFF_ID__";
+const $ = id => document.getElementById(id);
+const el = (tag, text, attrs) => Object.assign(document.createElement(tag), { textContent: text }, attrs || {});
+const ORDER = ["內科系門診", "外科系門診", "婦女醫學部門診", "兒童門診", "獨立部科門診", "特別門診", "傳統醫學門診"];
+let data = null, slot = null, canSend = false;
+
+function notice(text) { $("notice").textContent = text; $("notice").style.display = "block"; }
+
+// 這個時段、這個科別（或名字裡有這幾個字）的醫師
+function doctors() {
+  const key = $("find").value.trim();
+  const list = slot ? slot.doctors : [];
+  if (key) return list.filter(x => x.d.includes(key));
+  return list.filter(x => x.s === $("sec").value);
+}
+
+function fillSections() {
+  const sec = $("sec"), keep = sec.value;
+  sec.replaceChildren(el("option", "請選科別", { value: "" }));
+  const groups = new Map(ORDER.map(g => [g, new Set()]));          // 常用的類別排前面
+  for (const x of slot ? slot.doctors : []) {
+    if (!groups.has(x.g)) groups.set(x.g, new Set());
+    groups.get(x.g).add(x.s);
+  }
+  for (const [g, names] of groups) {
+    if (!names.size) continue;
+    const og = el("optgroup", "", { label: g });
+    for (const s of [...names].sort((a, b) => a.localeCompare(b, "zh-Hant"))) og.append(el("option", s, { value: s }));
+    sec.append(og);
+  }
+  if ([...sec.options].some(o => o.value === keep)) sec.value = keep;
+  fillDoctors();
+}
+
+function fillDoctors() {
+  const doc = $("doc"), list = doctors(), byName = $("find").value.trim() !== "";
+  doc.replaceChildren(el("option", list.length ? "請選醫師" : (byName ? "找不到這個名字" : "先選科別"), { value: "" }));
+  list.forEach(x => doc.append(el("option", byName ? `${x.d}（${x.s}）第 ${x.r} 診` : `${x.d}　第 ${x.r} 診`, { value: slot.doctors.indexOf(x) })));
+  if (list.length === 1) doc.value = slot.doctors.indexOf(list[0]);
+  check();
+}
+
+function picked() { return slot && $("doc").value !== "" ? slot.doctors[+$("doc").value] : null; }
+function mode() { const m = document.querySelector("input[name=mode]:checked"); return m ? m.value : ""; }
+function inRange(id, hi) { const v = +$(id).value; return Number.isInteger(v) && v >= 1 && v <= hi ? v : null; }
+
+// 還缺什麼（回傳要顯示的字；都填好了回空字串）
+function missing() {
+  if (!slot) return "請選哪一天看診";
+  if (!picked()) return "請選醫師";
+  if (inRange("n", 500) === null) return "請填看診號";
+  if (inRange("travel", 180) === null) return "請選或填路程要幾分鐘";
+  if (!mode()) return "請選提醒方式";
+  return "";
+}
+
+function check() {
+  const x = picked();
+  $("docnote").textContent = x && x.guess ? `診間是依 ${x.d} 醫師過去的門診推測的。當天如果第 ${x.r} 診不是這位醫師，會通知你。` : "";
+  document.querySelectorAll(".mode").forEach(m => m.classList.toggle("on", m.querySelector("input").checked));
+  $("go").disabled = !canSend || missing() !== "";
+  $("msg").textContent = "";
+}
+
+// 送給 Bot 的六行文字。格式要和 linebot.py 的 Bot.form 一致
+function message() {
+  const x = picked();
+  return ["表單訂閱", slot.label, `${x.d}（${x.s}）第 ${x.r} 診`, `${inRange("n", 500)} 號`, `路程 ${inRange("travel", 180)} 分鐘`, mode()].join("\n");
+}
+
+async function send() {
+  const need = missing();
+  if (need) { $("msg").textContent = need; return; }
+  $("go").disabled = true;
+  $("go").textContent = "送出中…";
+  try {
+    await liff.sendMessages([{ type: "text", text: message() }]);
+    liff.closeWindow();
+  } catch (e) {
+    $("go").disabled = false;
+    $("go").textContent = "送出";
+    $("msg").textContent = "送不出去。請關掉這一頁，從聊天室下方的選單再按一次「訂閱」。";
+  }
+}
+
+function render() {
+  const slots = $("slots");
+  if (!data.slots.length) notice("目前沒有可以訂閱的門診（只支援週一到週五的上午、下午診）。");
+  data.slots.forEach(s => {
+    const b = el("button", s.label, { type: "button" });
+    b.onclick = () => { slot = s; [...slots.children].forEach(c => c.classList.toggle("on", c === b)); $("find").value = ""; fillSections(); };
+    slots.append(b);
+  });
+  const travels = $("travels");
+  data.travels.forEach(m => {
+    const b = el("button", `${m} 分鐘`, { type: "button" });
+    b.onclick = () => { $("travel").value = m; [...travels.children].forEach(c => c.classList.toggle("on", c === b)); check(); };
+    travels.append(b);
+  });
+  $("travel").oninput = () => { [...travels.children].forEach(c => c.classList.toggle("on", c.textContent === `${$("travel").value} 分鐘`)); check(); };
+  $("sec").onchange = () => { $("find").value = ""; fillDoctors(); };
+  $("find").oninput = () => { $("sec").value = ""; fillDoctors(); };      // 用名字找的時候，科別先清掉，免得兩邊對不起來
+  $("doc").onchange = () => { const x = picked(); if (x && $("find").value.trim()) $("sec").value = x.s; check(); };
+  $("n").oninput = check;
+  document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = check);
+  $("go").onclick = send;
+  if (data.slots.length === 1) slots.firstChild.click();
+  fillSections();
+}
+
+async function start() {
+  try {
+    data = await (await fetch("options", { cache: "no-store" })).json();
+  } catch (e) {
+    return notice("讀不到門診的清單，請稍後再開一次。也可以回聊天室輸入「訂閱」，用對話的方式訂閱。");
+  }
+  render();
+  try {
+    if (!LIFF_ID) throw new Error("no liff id");
+    await liff.init({ liffId: LIFF_ID });
+    canSend = liff.isInClient();
+  } catch (e) {
+    canSend = false;
+  }
+  if (!canSend) notice("這一頁要在 LINE 裡，從聊天室下方的選單按「訂閱」開啟，才能送出。");
+  check();
+}
+start();
+</script>
+</body>
+</html>

@@ -29,7 +29,7 @@ vm)
   else
     echo "專案根目錄的 .env 還沒填 LINE 的金鑰：這次只安裝，不會動 VM 上原本的金鑰。"
   fi
-  "${SCP[@]}" agent/*.py agent/*.json agent/requirements.txt "$VM:/tmp/vghtc-agent/agent/"
+  "${SCP[@]}" agent/*.py agent/*.json agent/*.html agent/requirements.txt "$VM:/tmp/vghtc-agent/agent/"
   "${SCP[@]}" collector/analysis/*.py collector/analysis/*.json "$VM:/tmp/vghtc-agent/analysis/"
   "${SCP[@]}" "$BUNDLE" agent/deploy/install.sh "$VM:/tmp/vghtc-agent/"
   "${SSH[@]}" --command="sudo BUNDLE=$(basename "$BUNDLE") BUCKET=$BUCKET bash /tmp/vghtc-agent/install.sh /tmp/vghtc-agent"

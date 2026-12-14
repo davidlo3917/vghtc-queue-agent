@@ -58,7 +58,7 @@ vghtc-queue-agent/
     └── drafts/               撰寫過程的 Markdown 草稿（內容以 PDF 為準）
 ```
 
-`agent/` 從 2026-11-28 開始實作：`agent/estimate.py`（訓練並存檔、即時估「最快還要多久」、核對）、`agent/monitor.py`（出門與通知的規則、把過去某一天當現場重播）、`agent/preopen.py`（還沒開始叫號時的出門規則，設定在 `agent/preopen_2026-11-16.json`）、`agent/store.py`（訂閱與通知紀錄）、`agent/linebot.py`（LINE 上的對話、Webhook、推播，加上每分鐘一輪的監看迴圈；2026-12-14）已完成；`agent/front/`（Cloud Run 上的 Webhook 入口）和 `agent/deploy/`（VM 的安裝與部署腳本，和收集器的分開）已於 2026-12-14 部署。特徵和基準線直接用 `collector/analysis/` 的程式，沒有另開 `model/` 或 `notebooks/`。`data/`（資料庫備份、訓練好的模型檔）不進版本庫。
+`agent/` 從 2026-11-28 開始實作：`agent/estimate.py`（訓練並存檔、即時估「最快還要多久」、核對）、`agent/monitor.py`（出門與通知的規則、把過去某一天當現場重播）、`agent/preopen.py`（還沒開始叫號時的出門規則，設定在 `agent/preopen_2026-11-16.json`）、`agent/store.py`（訂閱與通知紀錄）、`agent/linebot.py`（LINE 上的對話、Webhook、推播，加上每分鐘一輪的監看迴圈；可以用醫師的名字找診間；2026-12-14）、`agent/richmenu.py`（聊天室下方的按鈕選單）、`agent/liff.html`（訂閱的表單，在 LINE 裡開一頁填完）已完成；`agent/front/`（Cloud Run 上的 Webhook 入口）和 `agent/deploy/`（VM 的安裝與部署腳本，和收集器的分開）已於 2026-12-14 部署。特徵和基準線直接用 `collector/analysis/` 的程式，沒有另開 `model/` 或 `notebooks/`。`data/`（資料庫備份、訓練好的模型檔）不進版本庫。
 
 ## 資料來源
 
