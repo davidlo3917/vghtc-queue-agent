@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     clinic_date TEXT NOT NULL,           -- YYYY-MM-DD
     time_flag   TEXT NOT NULL,           -- A=上午 P=下午
     room        TEXT NOT NULL,           -- 診間號
+    section     TEXT,                    -- 科別代碼；同一個診間同時掛兩個科別時才填
     n           INTEGER NOT NULL,        -- 看診號
     travel      INTEGER NOT NULL,        -- 路程（分鐘）
     mode        TEXT NOT NULL,
@@ -48,20 +49,29 @@ CREATE TABLE IF NOT EXISTS feedback (
 """
 
 
+UPSERT_USER = "INSERT INTO users VALUES (?,?,?) ON CONFLICT(line_id) DO UPDATE SET mode=excluded.mode, updated_at=excluded.updated_at"
+
+
 def open_db(path):
-    db = sqlite3.connect(path, timeout=30)
+    db = sqlite3.connect(path, timeout=30, check_same_thread=False)      # linebot.py 的兩條執行緒共用，它自己上鎖
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
     return db
 
 
-def subscribe(db, line_id, clinic_date, time_flag, room, n, travel, mode, now):
+def set_mode(db, line_id, mode, now):
+    """記住這位使用者選的模式；進行中的訂閱也跟著換。"""
+    with db:
+        db.execute(UPSERT_USER, (line_id, mode, now))
+        db.execute("UPDATE subscriptions SET mode=? WHERE line_id=? AND active=1", (mode, line_id))
+
+
+def subscribe(db, line_id, clinic_date, time_flag, room, n, travel, mode, now, section=None):
     """新增訂閱並記住這位使用者選的模式。回傳訂閱編號。"""
     with db:
-        db.execute("INSERT INTO users VALUES (?,?,?) ON CONFLICT(line_id) DO UPDATE SET mode=excluded.mode, updated_at=excluded.updated_at",
-                   (line_id, mode, now))
-        return db.execute("INSERT INTO subscriptions (line_id, clinic_date, time_flag, room, n, travel, mode, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                          (line_id, clinic_date, time_flag, str(room), n, travel, mode, now)).lastrowid
+        db.execute(UPSERT_USER, (line_id, mode, now))
+        return db.execute("INSERT INTO subscriptions (line_id, clinic_date, time_flag, room, section, n, travel, mode, created_at) "
+                          "VALUES (?,?,?,?,?,?,?,?,?)", (line_id, clinic_date, time_flag, str(room), section, n, travel, mode, now)).lastrowid
 
 
 def mode_of(db, line_id):
@@ -70,9 +80,16 @@ def mode_of(db, line_id):
     return r["mode"] if r else None
 
 
-def active(db):
-    """進行中的訂閱，state 已經解成 dict。"""
-    return [dict(r, state=json.loads(r["state"])) for r in db.execute("SELECT * FROM subscriptions WHERE active=1 ORDER BY id")]
+def active(db, line_id=None):
+    """進行中的訂閱，state 已經解成 dict。給 line_id 就只回那位使用者的。"""
+    return [dict(r, state=json.loads(r["state"])) for r in db.execute(
+        "SELECT * FROM subscriptions WHERE active=1 AND (?1 IS NULL OR line_id=?1) ORDER BY id", (line_id,))]
+
+
+def one(db, sub_id):
+    """一筆訂閱（結束了的也可以），state 已經解成 dict。"""
+    r = db.execute("SELECT * FROM subscriptions WHERE id=?", (sub_id,)).fetchone()
+    return dict(r, state=json.loads(r["state"]))
 
 
 def save(db, sub_id, state, notes, now, done=False):
@@ -102,6 +119,12 @@ def selftest():
     a = subscribe(db, "U1", "2026-11-25", "A", 127, 30, 20, "少等", t)
     b = subscribe(db, "U1", "2026-11-25", "P", "55", 12, 45, "不過號", t)
     assert mode_of(db, "U1") == "不過號" and [s["id"] for s in active(db)] == [a, b] and active(db)[0]["room"] == "127"
+    c = subscribe(db, "U2", "2026-11-25", "A", "2892", 5, 10, "少等", t, section="PEDO")
+    assert [s["id"] for s in active(db, "U2")] == [c] and active(db, "U2")[0]["section"] == "PEDO" and active(db, "U1")[0]["section"] is None
+    set_mode(db, "U2", "不過號", t)                          # 換模式：進行中的訂閱跟著換，別人的不動
+    assert active(db, "U2")[0]["mode"] == "不過號" and active(db, "U1")[0]["mode"] == "少等"
+    save(db, c, {}, [], t, done=True)
+    assert one(db, c)["active"] == 0 and one(db, c)["n"] == 5 and one(db, a)["state"] == {}
     save(db, a, {"left": True}, [("leave", "現在出門")], t)
     assert active(db)[0]["state"] == {"left": True} and db.execute("SELECT count(*) FROM notifications").fetchone()[0] == 1
     save(db, a, {"left": True}, [], t, done=True)            # 結束：不再是進行中，使用者 ID 清掉，模式還記得

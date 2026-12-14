@@ -30,8 +30,8 @@ check 核對三件事
 
 假設與限制
 - 只處理週間上午、下午診（baseline.GROUPS_USED）。週六和夜診沒有訓練資料也沒有驗證。
-- ponytail: day_context 每次都把整個資料庫讀進來（first_look.load）。五週的資料沒問題；
-  資料庫大到 VM 的記憶體吃不消時，改成只讀最近幾週。
+- 上線時當天的醫師歷史用 past_sessions 一個診次一個診次讀（context_of），不把整個資料庫放進記憶體；
+  結果和 first_look.load 整個讀進來的一樣（check 會核對）。
 - ponytail: 沒有「模型不能用」時的退路。bundle 載不進來程式就停，不會默默降級。
 """
 import argparse
@@ -199,13 +199,36 @@ def load_session(conn, sid, until=None):
 def day_context(sessions, today):
     """today 那天要用的醫師歷史，只看 today 以前的診次：
     pace = {(科別, 醫師): 平均每號幾分鐘}（同 baseline.run 的逐日滾動），hist = {(科別, 醫師): model.make_history 的那一列}。"""
-    past = [s for s in sessions if s["group"] in bl.GROUPS_USED and s["clinic_date"] < today]
-    pace = defaultdict(list)
-    for s in past:
-        if s["pace"] is not None:
-            pace[s["doc"]].append(s["pace"])
-    h = md.make_history(past)
-    return {"today": today, "pace": {d: st.mean(v) for d, v in pace.items()}, "hist": {s["doc"]: h(s["doc"], today) for s in past}}
+    pace, docs = defaultdict(list), set()
+
+    def past():                                  # 只走一遍：sessions 可以是一個一個吐出來的（past_sessions），用完就丟
+        for s in sessions:
+            if s["group"] in bl.GROUPS_USED and s["clinic_date"] < today:
+                if s["pace"] is not None:
+                    pace[s["doc"]].append(s["pace"])
+                docs.add(s["doc"])
+                yield s
+
+    h = md.make_history(past())
+    return {"today": today, "pace": {d: st.mean(v) for d, v in pace.items()}, "hist": {d: h(d, today) for d in docs}}
+
+
+def past_sessions(conn, today):
+    """today 以前的診次，一次吐一個（記憶體只放一個診次）。排除的日子和沒有紀錄的診次同 first_look.load。"""
+    skip = {d for d, rec in conn.execute("SELECT substr(started_at,1,10) d, sum(records) FROM polls GROUP BY d") if not rec}
+    skip |= {d for d, n, typhoon in conn.execute(
+        "SELECT s.clinic_date, count(*), sum(EXISTS(SELECT 1 FROM notice_changes n WHERE n.session_id=s.id AND n.notice LIKE '%颱風%')) "
+        "FROM sessions s GROUP BY 1") if typhoon * 2 > n}
+    for sid, d in conn.execute("SELECT id, clinic_date FROM sessions WHERE clinic_date < ? ORDER BY id", (today,)).fetchall():
+        if d not in skip:
+            s = load_session(conn, sid)
+            if s["obs"]:
+                yield s
+
+
+def context_of(db, today):
+    """上線時用：直接從資料庫算 today 的醫師歷史。"""
+    return day_context(past_sessions(ro(db), today), today)
 
 
 # ---------- 即時估計 ----------
@@ -316,6 +339,8 @@ def check(db, path):
             row.append(f"{100 * late[ok].mean():.1f}%／{np.median(wait[ok & ~late]):.0f} 分（{int(ok.sum())} 人）")
         body.append(row)
     fl.table(["模式"] + [f"路程 {T} 分" for T in ad.TRAVEL], body)
+    assert context_of(db, days[-1]) == day_context(sessions, days[-1]), "一個一個讀的醫師歷史和整個讀進來的不一樣"
+    print(f"  上線時讀醫師歷史的方式（context_of）和整個讀進來的結果相同（{days[-1]}）。")
     print("  確認時（advice.py --frozen，11/17–11/26，每 3 個號碼取一個）：")
     print("  少等   8.8%／20、8.8%／24、9.1%／27、8.4%／37、8.7%／44、7.9%／51；不過號 4.6%／25、5.1%／30、4.3%／36、3.9%／47、4.3%／55、3.5%／65")
 
@@ -332,7 +357,7 @@ def check(db, path):
 def context(db, today):
     import resource
     t0 = time.time()
-    ctx = day_context(fl.load(db)[2], today)
+    ctx = context_of(db, today)
     mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1e6 if sys.platform == "darwin" else 1e3)
     print(f"{today} 的醫師歷史：{len(ctx['pace'])} 位有速度、{len(ctx['hist'])} 位有習慣指標；{time.time() - t0:.0f} 秒，記憶體最高 {mb:.0f} MB")
 
