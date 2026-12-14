@@ -30,6 +30,7 @@ install -m 644 "$SRC"/agent/* "$DIR/agent/"
 install -m 644 "$SRC"/analysis/* "$DIR/collector/analysis/"
 install -m 644 "$SRC/$BUNDLE" "$DIR/data/"
 chown -R vghtc:vghtc "$DIR/data"
+chmod -f 600 "$DIR"/data/agent.db* || true      # 之前建的檔也收緊（裡面有 LINE 使用者 ID）
 [ -x "$PY" ] || python3 -m venv "$DIR/venv"
 nice -n 10 "$DIR/venv/bin/pip" install -q --no-cache-dir --disable-pip-version-check -r "$DIR/agent/requirements.txt"
 
@@ -41,7 +42,12 @@ run agent/linebot.py --selftest
 run -c "import sys; sys.path.insert(0, 'agent'); import estimate as es; es.load('data/$BUNDLE'); print('模型載入 OK')"
 run agent/estimate.py context "$CDB" "$(TZ=Asia/Taipei date +%F)"      # 讀真的資料庫（唯讀）：看要多久、吃多少記憶體
 
-# LINE 的金鑰：只放在這個檔，不進版本庫。第一次安裝先建一個空的，由人填
+# LINE 的金鑰：只放在這個檔，不進版本庫。deploy.sh 有帶來（Mac 上填好的 .env）就換上，用完把帶來的那一份刪掉；
+# 沒帶來就留著原本的；第一次安裝又沒帶來，先建一個空的
+if [ -f "$SRC/line.env" ]; then
+  install -m 640 -o root -g vghtc "$SRC/line.env" "$ENVF"
+  rm -f "$SRC/line.env"
+fi
 if [ ! -f "$ENVF" ]; then
   printf 'LINE_CHANNEL_SECRET=\nLINE_CHANNEL_ACCESS_TOKEN=\n' > "$ENVF"
   chown root:vghtc "$ENVF"
@@ -65,6 +71,8 @@ RestartSec=30
 # 吃太多記憶體就由 systemd 重啟它，不讓它拖累收集器
 MemoryMax=550M
 Nice=5
+# Agent 的資料庫裡有 LINE 使用者 ID：新建的檔只有服務帳號讀得到
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
@@ -112,6 +120,6 @@ if grep -q '^LINE_CHANNEL_SECRET=.' "$ENVF" && grep -q '^LINE_CHANNEL_ACCESS_TOK
   sleep 8
   systemctl --no-pager --lines=5 status vghtc-agent.service || true
 else
-  echo "還沒填 LINE 的金鑰。在 VM 上執行 sudo nano $ENVF 填好兩行，再執行 sudo systemctl enable --now vghtc-agent"
+  echo "還沒填 LINE 的金鑰，服務沒有啟動。在 Mac 上專案根目錄的 .env 填好兩行，再執行一次 agent/deploy/deploy.sh vm"
 fi
 systemctl is-active vghtc-collector      # 最後確認收集器還在跑

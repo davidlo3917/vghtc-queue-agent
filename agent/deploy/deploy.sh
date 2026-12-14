@@ -2,7 +2,8 @@
 # 在 Mac 上執行（從哪個目錄都可以）。
 #   agent/deploy/deploy.sh vm       把 Agent 裝到 VM 或更新它。不碰收集器。
 #   agent/deploy/deploy.sh front    開防火牆規則（只准內部網段連 VM 的 8080）、部署 Cloud Run 入口，印出 Webhook 網址
-# 第一次：先 vm（會建一個空的 /etc/vghtc-agent.env，照它印的指示填 LINE 的金鑰），再 front，
+# 第一次：在專案根目錄的 .env 填 LINE 的兩個金鑰（LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN；這個檔不進版本庫），
+# 先 vm（會把 .env 放到 VM 的 /etc/vghtc-agent.env 並啟動服務），再 front，
 # 把印出來的網址貼到 LINE Developers Console 的 Webhook URL，按 Verify。
 set -euo pipefail
 export CLOUDSDK_ACTIVE_CONFIG_NAME=nchu
@@ -22,7 +23,12 @@ vm)
   [ -f "$BUNDLE" ] || { echo "找不到模型檔 $BUNDLE" >&2; exit 1; }
   SSH=(g compute ssh "$VM" --zone="$ZONE" --tunnel-through-iap --quiet)
   SCP=(g compute scp --zone="$ZONE" --tunnel-through-iap --quiet)
-  "${SSH[@]}" --command="rm -rf /tmp/vghtc-agent && mkdir -p /tmp/vghtc-agent/agent /tmp/vghtc-agent/analysis"
+  "${SSH[@]}" --command="rm -rf /tmp/vghtc-agent && mkdir -m 700 /tmp/vghtc-agent && mkdir /tmp/vghtc-agent/agent /tmp/vghtc-agent/analysis"
+  if grep -q '^LINE_CHANNEL_SECRET=.' .env 2>/dev/null && grep -q '^LINE_CHANNEL_ACCESS_TOKEN=.' .env; then
+    "${SCP[@]}" .env "$VM:/tmp/vghtc-agent/line.env"        # install.sh 會收進 /etc/vghtc-agent.env，再把這一份刪掉
+  else
+    echo "專案根目錄的 .env 還沒填 LINE 的金鑰：這次只安裝，不會動 VM 上原本的金鑰。"
+  fi
   "${SCP[@]}" agent/*.py agent/*.json agent/requirements.txt "$VM:/tmp/vghtc-agent/agent/"
   "${SCP[@]}" collector/analysis/*.py collector/analysis/*.json "$VM:/tmp/vghtc-agent/analysis/"
   "${SCP[@]}" "$BUNDLE" agent/deploy/install.sh "$VM:/tmp/vghtc-agent/"

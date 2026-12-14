@@ -135,6 +135,7 @@ def find(conn, date, flag, room, wall, section=None):
 class Bot:
     def __init__(self, cdb, B, sdb, push=None, quota=None):
         self.cdb, self.B, self.db = cdb, B, st.open_db(sdb)
+        self.cache = None if sdb == ":memory:" else sdb + ".context"      # 今天的醫師歷史存一份，服務重開不用重算
         self.push = push or (lambda to, texts: True)
         self.quota = quota or (lambda: None)                 # 這個月還能推播幾則；None = 沒有上限或查不到
         self.lock = threading.RLock()
@@ -189,7 +190,7 @@ class Bot:
         """一輪：今天的訂閱該通知的推播出去。回傳推播了幾則。"""
         today = wall.date().isoformat()
         if self.ctx is None or self.ctx["today"] != today:
-            ctx = es.context_of(self.cdb, today)             # 十幾秒；不佔鎖，對話照常回
+            ctx = es.context_of(self.cdb, today, self.cache)      # VM 上約 5 秒，算好會存檔；不佔鎖，對話照常回
             with self.lock:
                 self.ctx, self.recent = ctx, {}              # 換日：昨天結束的不用再記
         with self.lock:

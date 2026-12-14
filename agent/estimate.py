@@ -175,8 +175,9 @@ def ro(path):
     return conn
 
 
-def load_session(conn, sid, until=None):
-    """一個診次，格式同 first_look.load 的診次，另外多一個 notices = [(時間, 公告)]。until 給了就只留那之前的紀錄。"""
+def load_session(conn, sid, until=None, notices=None):
+    """一個診次，格式同 first_look.load 的診次，另外多一個 notices = [(時間, 公告)]。until 給了就只留那之前的紀錄。
+    notices 給了就不查公告（notice_changes 沒有診次的索引，查一次要掃整張表；一次讀很多診次時由呼叫的人先讀好）。"""
     s = dict(conn.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone())
     s["first_seen"], s["last_seen"] = datetime.fromisoformat(s["first_seen"]), datetime.fromisoformat(s["last_seen"])
     s["group"] = fl.group_of(s["clinic_date"], s["time_flag"])
@@ -188,8 +189,9 @@ def load_session(conn, sid, until=None):
         o["ts"] = datetime.fromisoformat(o["ts"])
         if keep(o["ts"]):
             s["obs"].append(o)
-    s["notices"] = [(t, txt or "") for t, txt in ((datetime.fromisoformat(ts), txt) for ts, txt in conn.execute(
-        "SELECT ts, notice FROM notice_changes WHERE session_id=? ORDER BY ts", (sid,))) if keep(t)]
+    s["notices"] = notices if notices is not None else [(t, txt or "") for t, txt in (
+        (datetime.fromisoformat(ts), txt) for ts, txt in conn.execute(
+            "SELECT ts, notice FROM notice_changes WHERE session_id=? ORDER BY ts", (sid,))) if keep(t)]
     s["calls"] = fl.real_calls(s["obs"])
     s["pace"] = fl.pace(s["calls"])
     s["doc"] = (s["section"], s["obs"][-1]["doctor"]) if s["obs"] else None
@@ -214,21 +216,35 @@ def day_context(sessions, today):
 
 
 def past_sessions(conn, today):
-    """today 以前的診次，一次吐一個（記憶體只放一個診次）。排除的日子和沒有紀錄的診次同 first_look.load。"""
+    """today 以前、週間上午下午診的診次，一次吐一個（記憶體只放一個診次）。排除的日子和沒有紀錄的診次同 first_look.load。
+    不帶公告（notices 是空的）：算醫師歷史用不到，而且公告那張表沒有索引，一個診次查一次太慢。"""
     skip = {d for d, rec in conn.execute("SELECT substr(started_at,1,10) d, sum(records) FROM polls GROUP BY d") if not rec}
-    skip |= {d for d, n, typhoon in conn.execute(
-        "SELECT s.clinic_date, count(*), sum(EXISTS(SELECT 1 FROM notice_changes n WHERE n.session_id=s.id AND n.notice LIKE '%颱風%')) "
-        "FROM sessions s GROUP BY 1") if typhoon * 2 > n}
-    for sid, d in conn.execute("SELECT id, clinic_date FROM sessions WHERE clinic_date < ? ORDER BY id", (today,)).fetchall():
-        if d not in skip:
-            s = load_session(conn, sid)
+    typhoon = {r[0] for r in conn.execute("SELECT DISTINCT session_id FROM notice_changes WHERE notice LIKE '%颱風%'")}
+    rows, per_day = conn.execute("SELECT id, clinic_date, time_flag FROM sessions ORDER BY id").fetchall(), defaultdict(lambda: [0, 0])
+    for sid, d, _ in rows:
+        per_day[d][0] += 1
+        per_day[d][1] += sid in typhoon
+    skip |= {d for d, (n, ty) in per_day.items() if ty * 2 > n}          # 颱風特別門診：過半的診次公告有「颱風」
+    for sid, d, flag in rows:
+        if d < today and d not in skip and fl.group_of(d, flag) in bl.GROUPS_USED:
+            s = load_session(conn, sid, notices=[])
             if s["obs"]:
                 yield s
 
 
-def context_of(db, today):
-    """上線時用：直接從資料庫算 today 的醫師歷史。"""
-    return day_context(past_sessions(ro(db), today), today)
+def context_of(db, today, cache=None):
+    """上線時用：直接從資料庫算 today 的醫師歷史。cache 給了檔名就存一份，同一天再問（服務重開）直接讀檔。"""
+    if cache and os.path.exists(cache):
+        with open(cache, "rb") as fh:
+            ctx = pickle.load(fh)
+        if ctx.get("today") == today:
+            return ctx
+    ctx = day_context(past_sessions(ro(db), today), today)
+    if cache:
+        with open(cache + ".tmp", "wb") as fh:
+            pickle.dump(ctx, fh)
+        os.replace(cache + ".tmp", cache)
+    return ctx
 
 
 # ---------- 即時估計 ----------
