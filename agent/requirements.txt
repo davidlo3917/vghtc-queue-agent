@@ -1,0 +1,3 @@
+# 版本要和訓練 bundle 的機器一樣（estimate.load 會檢查，不一樣就不啟動）
+numpy==2.3.5
+scikit-learn==1.7.2

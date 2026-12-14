@@ -32,8 +32,8 @@
 - 訂閱結束後資料庫裡就沒有使用者 ID 了。為了讓結束之後才按的「我到了」「已叫到」還能記成回報，
   記憶體裡留一份「這個人今天結束了哪幾筆、回報過什麼」（recent），不寫進資料庫，服務重開就沒了。
 - ponytail: 推播和整輪判斷都在同一把鎖裡，LINE 回應慢的時候 Webhook 會跟著等。訂閱多了再把推播移到鎖外面。
-- ponytail: 沒有檢查每月推播額度（免費方案 200 則）。用完時 LINE 回 429，這裡只記在 log，使用者不會知道；
-  要上線給多人用之前，訂閱時先查 /v2/bot/message/quota/consumption，快用完就在回覆裡講。
+- 每月推播額度（免費方案有上限，回覆不算）：訂閱時查 LINE 這個月還剩幾則，不到 LOW_QUOTA 就在回覆裡講，
+  請使用者自己按「查詢」。額度真的用完時 LINE 回 429，那一則通知就送不到，只記在 log。
 - 重送的 Webhook（isRedelivery）直接略過：原本那次已經處理過，回覆用的 token 也不能再用。
 """
 import argparse
@@ -66,6 +66,7 @@ TZ = timezone(timedelta(hours=8))                 # 台北時間，沒有日光�
 WINDOW = (7 * 60 + 30, 22 * 60 + 30)              # 收集器每天輪詢的時段，週一到週六（vghtc_collector.py 的預設值）
 MAX_N, MAX_TRAVEL = 500, 180                      # 號碼和路程分鐘數的上限（資料裡最大的最末號是 372）
 MAX_SUBS = 5                                      # 一個人同時最多幾個訂閱（每個訂閱最多 4 則推播，免費方案每月 200 則）
+LOW_QUOTA = 20                                    # 這個月剩不到幾則推播就在訂閱時提醒
 FEEDBACK = {"我到了": "arrived", "已叫到": "called"}
 TRAVELS = (10, 15, 20, 30, 45, 60)                # 問路程時給的按鈕
 AP = {"A": "上午", "P": "下午"}
@@ -132,9 +133,10 @@ def find(conn, date, flag, room, wall, section=None):
 
 
 class Bot:
-    def __init__(self, cdb, B, sdb, push=None):
+    def __init__(self, cdb, B, sdb, push=None, quota=None):
         self.cdb, self.B, self.db = cdb, B, st.open_db(sdb)
         self.push = push or (lambda to, texts: True)
+        self.quota = quota or (lambda: None)                 # 這個月還能推播幾則；None = 沒有上限或查不到
         self.lock = threading.RLock()
         self.talk = {}             # {使用者: 訂閱問到哪一步}
         self.recent = {}           # {使用者: {今天結束的訂閱編號: 結束後回報過的種類}}，只放記憶體，每天清掉
@@ -371,6 +373,9 @@ class Bot:
             lines.append("這個診間不一定照表定時間開診（或你的號碼比較後面），開始叫號之前不會有出門通知，請自己留意。")
         if not 5 <= t["travel"] <= 60:
             lines.append("路程不在 5 到 60 分鐘之間，出門時間的估計比較粗略。")
+        left = self.quota()
+        if left is not None and left < LOW_QUOTA:
+            lines.append(f"注意：這個帳號本月能主動發的通知只剩 {max(left, 0)} 則，可能收不到出門通知。請自己按「查詢」看進度（查詢不受限制）。")
         notes = []
         if t["date"] == wall.date().isoformat() and self.ctx and self.ctx["today"] == t["date"]:
             now, res = self.round([sub], wall)               # 馬上判斷一次：該出門就直接寫在回覆裡（回覆不算推播則數）
@@ -453,11 +458,31 @@ def pusher(token, call=call, wait=time.sleep):
     return push
 
 
+def quota(token, fetch=None, ttl=600):
+    """回傳一個函式：這個月還能推播幾則（沒有上限或查不到是 None）。查到的結果留 ttl 秒，不要每次訂閱都問 LINE。"""
+    def ask(path):
+        with urllib.request.urlopen(urllib.request.Request(API + path, headers={"Authorization": "Bearer " + token}), timeout=5) as r:
+            return json.load(r)
+    fetch, seen = fetch or ask, [0.0, None]
+
+    def left():
+        if time.time() - seen[0] > ttl:
+            seen[0] = time.time()
+            try:
+                q = fetch("quota")
+                seen[1] = q["value"] - fetch("quota/consumption")["totalUsage"] if q.get("type") == "limited" else None
+            except Exception as e:
+                print(f"查不到推播額度：{e}", flush=True)
+                seen[1] = None
+        return seen[1]
+    return left
+
+
 def serve(cdb, bundle, sdb, port):
     secret, token = os.environ.get("LINE_CHANNEL_SECRET"), os.environ.get("LINE_CHANNEL_ACCESS_TOKEN")
     if not (secret and token):
         raise SystemExit("要先設定環境變數 LINE_CHANNEL_SECRET 和 LINE_CHANNEL_ACCESS_TOKEN。")
-    bot = Bot(cdb, es.load(bundle), sdb, pusher(token))
+    bot = Bot(cdb, es.load(bundle), sdb, pusher(token), quota(token))
 
     def on_event(ev):
         src = ev.get("source", {})
@@ -552,6 +577,15 @@ def selftest():
     push = pusher("tok", lambda token, path, body, key: seen.append(key) or codes.pop(0), lambda s: None)
     assert push("U", ["x"]) and len(seen) == 3 and len(set(seen)) == 1
     assert pusher("tok", lambda *a: 429, lambda s: None)("U", ["x"]) and not pusher("tok", lambda *a: 500, lambda s: None)("U", ["x"])
+
+    # 推播額度：有上限就回剩幾則，結果會留著不重問；沒有上限或查不到是 None
+    asked = []
+    left = quota("tok", lambda path: asked.append(path) or {"quota": {"type": "limited", "value": 200}, "quota/consumption": {"totalUsage": 190}}[path])
+    assert left() == 10 and left() == 10 and asked == ["quota", "quota/consumption"]
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):                          # 查不到的那一次會印一行，這裡不用看
+        assert quota("tok", lambda path: {"type": "none"})() is None and quota("tok", lambda path: 1 / 0)() is None
 
     # 假的收集器資料庫：127 診以前出現過；2892 診今天掛了兩個科別
     path = os.path.join(tempfile.mkdtemp(), "c.db")
@@ -666,12 +700,17 @@ def selftest():
     # 同一個診次再訂一次才取代；同時最多 MAX_SUBS 個
     for text in ("訂閱", "今天上午", "2892", "ORT科 王ORT醫師", "30", "20", "訂閱", "今天上午", "2892", "ORT科 王ORT醫師", "31", "20"):
         texts, _ = say(text, at(9, 10), "U3")
-    assert "原本 11/23（一）上午 第 2892 診 30 號 的提醒已經取消" in texts[0] and [x["n"] for x in subs("U3")] == [31]
+    assert "原本 11/23（一）上午 第 2892 診 30 號 的提醒已經取消" in texts[0] and [x["n"] for x in subs("U3")] == [31] and "只剩" not in texts[0]
+    bot.quota = lambda: 3                                                    # 額度快用完：訂閱的回覆裡講
+    for text in ("訂閱", "今天上午", "2892", "ORT科 王ORT醫師", "32", "20"):
+        texts, _ = say(text, at(9, 10), "U3")
+    assert "只剩 3 則" in texts[0] and [x["n"] for x in subs("U3")] == [32]
+    bot.quota = lambda: None
     global MAX_SUBS
     keep, MAX_SUBS = MAX_SUBS, 1
     assert "同時最多 1 個訂閱" in say("訂閱", at(9, 11), "U3")[0][0] and "U3" not in bot.talk
     MAX_SUBS = keep
-    assert "已取消 11/23（一）上午 第 2892 診 31 號" in say("取消", at(9, 12), "U3")[0][0] and not subs("U3")
+    assert "已取消 11/23（一）上午 第 2892 診 32 號" in say("取消", at(9, 12), "U3")[0][0] and not subs("U3")
     for text in ("訂閱", "明天上午", "127", "8", "30"):
         say(text, at(9, 4))
     assert "看診當天才會開始監看" in say("查詢", at(9, 5))[0][0]
