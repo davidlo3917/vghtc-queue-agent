@@ -14,16 +14,18 @@
   這樣猜對的比例是 98.5%；猜錯的時候，當天診間出現的醫師名字不一樣，監看迴圈會發「看診醫師換成…」提醒。
   問完立刻判斷一次，該出門就直接寫在回覆裡。一個人可以同時有好幾個訂閱（最多 MAX_SUBS 個）；
   同一個診次再訂一次 = 改號碼或路程，會取代原本那一筆。
-- 表單（LIFF，agent/liff.html）：Rich Menu 的「訂閱」開一頁表單，日期、科別、醫師、號碼、路程、提醒方式一個畫面填完。
-  送出時表單用 liff.sendMessages 以使用者的身分在聊天室送一則「表單訂閱」開頭的文字，Bot 當成一般訊息收下來處理
+- 表單（LIFF，agent/liff.html）：Rich Menu 的「訂閱」、卡片上的「訂閱」按鈕、快速回覆的「訂閱」都開同一頁表單（action()），日期、科別、醫師、號碼、路程、提醒方式一個畫面填完。
+  送出時表單用 liff.sendMessages 以使用者的身分在聊天室送一行「訂閱 今天下午 吳尚儒 2327診 5號 路程30分 不過號」，Bot 當成一般訊息收下來處理
   （Bot.form），所以不用另外驗證身分，檢查和對話的訂閱共用。表單要的清單由 GET /liff/options 提供（Bot.options），
   只有官網本來就公開的科別、醫師、診間，沒有任何使用者資料。打字的對話方式照舊能用。
-- 查詢：目前叫到幾號、還差幾號、最快多久。回覆不算推播則數，想看幾次都可以。
+- 查詢：目前叫到幾號、還差幾號、最快多久。回覆不算推播則數，想看幾次都可以。在 LINE 上是一張卡片（card()）：
+  上面一條顏色講現在該做什麼，中間是號碼和進度條；文字版（status()）留給終端機和通知預覽。「說明」也是卡片（help_card()）。
 - 我到了：不再發出門通知，燈號到了會說。　已叫到：結束訂閱，當成回報的真值。
 - 取消、換模式（所有訂閱一起換）、刪除我的資料、說明。
 - 我到了、已叫到、取消：只有一筆可能的對象就直接做，有好幾筆才問是哪一個。我到了、已叫到只看今天的，
   而且包含今天剛結束的（燈號到了訂閱就結束，使用者看完診才按「已叫到」，不能把它算到下午那一筆頭上）。
-- 每一則通知前面都標午別和診間，有好幾個訂閱時才分得出來。
+- 每一則通知前面都標午別、診間、科別和醫師（whom()：盡量找，找不到的不寫），有好幾個訂閱時才分得出來；查詢的文字和卡片也帶。
+  官網的資料沒有護理師的名字，所以沒辦法帶。
 
 監看迴圈（step）
 - 收集器每完成一輪就跑一輪，「現在」用那一輪完成的時間。超過 STALE_MIN 分鐘沒有新的一輪 = 資料延遲（monitor.tick 規則 1）。
@@ -89,12 +91,196 @@ WELCOME = ("你好，這裡可以在臺中榮總門診看診當天提醒你什�
            "這不是臺中榮總的官方服務。資料來自醫院官網公開的看診進度，估計可能不準，請以現場為準。\n\n"
            "只會記錄你的 LINE ID、提醒方式和訂閱內容（日期、診間、號碼、路程），不需要姓名、身分證或病歷號。"
            "訂閱結束後那筆紀錄就認不出是誰；輸入「刪除我的資料」可以全部刪除。")
-HELP = ("可以這樣用：\n訂閱：設定今天或下一個看診日的提醒\n查詢：看目前叫到幾號\n我到了：到診間後按，就不再提醒出門\n"
-        "已叫到：看完診按，結束提醒\n取消：取消訂閱\n換模式：改提醒方式\n刪除我的資料")
-ASK_MODE = ("要用哪一種提醒方式？\n\n少等：晚一點叫你出門，到場後等得比較短；大約 10 次有 1 次到的時候已經過號。\n\n"
-            "不過號：早一點叫你出門，大約 20 次有 1 次過號；到場後通常多等 5 到 10 分鐘。\n\n"
-            "過號的話，重新插卡報到後要再等兩個順號（通常 15 分鐘左右）。")
+MODE_TEXT = {"少等": "晚一點叫你出門，到場後等得比較短；大約 10 次有 1 次到的時候已經過號。",
+             "不過號": "早一點叫你出門，大約 20 次有 1 次過號；到場後通常多等 5 到 10 分鐘。"}
+REQUEUE = "過號的話，重新插卡報到後要再等兩個順號（通常 15 分鐘左右）。"
+ASK_MODE = "要用哪一種提醒方式？\n\n" + "\n\n".join(f"{k}：{v}" for k, v in MODE_TEXT.items()) + "\n\n" + REQUEUE
 
+# 卡片（Flex Message）的顏色，跟選單（richmenu.py）同一組
+BLUE, GREEN, AMBER, RED, SLATE, INK, SOFT, LINE_GREEN = "#2F5D8A", "#0B8A43", "#B26A00", "#C4432F", "#5F6B76", "#1C2530", "#5F6B76", "#06C755"
+
+# 說明的內容。純文字版和卡片版都從這裡來，改一個地方就好
+HELP_INTRO = "看診當天，依診間的叫號進度估計你的號碼什麼時候輪到，該出門的時候用 LINE 通知你。"
+HELP_STEPS = (("訂閱", "選看診的時段和醫師，填看診號，還有從出門到診間門口要幾分鐘。今天和下一個看診日都可以訂。", LINE_GREEN),
+              ("等通知", "收到「該出門了」再出發。想知道進度隨時按「查詢」，不限次數。", BLUE),
+              ("我到了", "到診間門口按一下，就不會再催你出門；燈號到你的號碼時會再通知。", AMBER),
+              ("已叫到", "看完診按一下，提醒就結束。", GREEN))
+HELP_NOTES = (REQUEUE,
+              "只支援週一到週五的上午、下午診。",
+              "有些診間不照表定時間開診，開始叫號之前不會有出門通知，請自己留意。",
+              "主動通知每個月有則數上限。沒收到通知時請按「查詢」，查詢不受限制。",
+              "這不是臺中榮總的官方服務。進度來自醫院官網公開的叫號資料，大約每分鐘更新；估計可能不準，請以現場為準。")
+HELP_MORE = ("取消：取消提醒。換模式：改提醒方式。刪除我的資料：全部刪除。"
+             "只會記錄你的 LINE ID、提醒方式和訂閱內容，不需要姓名、身分證或病歷號。")
+
+
+class Rich(str):
+    """有卡片版本的一則回覆。本身是純文字（終端機、通知預覽、畫不出卡片的 LINE 看到的），flex 是 LINE 上顯示的卡片。"""
+    flex = None
+
+
+def rich(text, flex):
+    t = Rich(text)
+    t.flex = flex
+    return t
+
+
+def T(text, **kw):
+    """卡片裡的一段字。scaling：跟著使用者在 LINE 設定的字體大小放大。"""
+    return {"type": "text", "text": str(text), "wrap": True, "scaling": True, "color": INK, **kw}
+
+
+def box(layout, contents, **kw):
+    return {"type": "box", "layout": layout, "contents": contents, **kw}
+
+
+LIFF_ID = os.environ.get("LIFF_ID", "")             # 訂閱表單（liff.html）的編號，不是機密；沒設定就沒有表單
+
+
+def action(label, text=None):
+    """按了會怎樣（卡片的按鈕和快速回覆共用）：替使用者送出 text（沒給就是按鈕上的字）。
+    「訂閱」例外：有表單就開表單，跟選單的「訂閱」（richmenu.py）同一個動作，不要同一個字有兩種結果。自己打「訂閱」兩個字還是走對話。"""
+    if label == "訂閱" and LIFF_ID:
+        return {"type": "uri", "label": label, "uri": "https://liff.line.me/" + LIFF_ID}
+    return {"type": "message", "label": label, "text": text or label}
+
+
+def button(label, text=None, **kw):
+    return {"type": "button", "style": "secondary", "height": "sm", "scaling": True, "action": action(label, text), **kw}
+
+
+def bubble(color, title, subs, body, foot):
+    """一張卡片：上面一條有顏色的標題（下面幾行小字），中間內容，下面按鈕。"""
+    head = [T(title, color="#FFFFFF", weight="bold", size="xl")] + [T(x, color="#FFFFFFE6", size="sm") for x in subs if x]
+    return {"type": "bubble", "size": "mega", "header": box("vertical", head, backgroundColor=color, paddingAll="18px"),
+            "body": box("vertical", body, spacing="md", paddingAll="18px"),
+            **({"footer": box("horizontal", foot, spacing="sm", paddingAll="14px")} if foot else {})}
+
+
+def row(k, val):
+    """左邊是項目、右邊是內容的一列。"""
+    return box("horizontal", [T(k, size="sm", color=SOFT, flex=3, wrap=False), T(val, size="sm", weight="bold", align="end", flex=6)])
+
+
+def text_card(color, title, subs, body, buttons):
+    """幾句話的卡片：有顏色的標題、內文（字串或做好的元件）、按鈕（第一個是主要的）。"""
+    foot = [button(b, style="primary", color=color) if i == 0 else button(b) for i, b in enumerate(buttons)]
+    return bubble(color, title, subs, [T(x, size="md") if isinstance(x, str) else x for x in body if x], foot)
+
+
+def mode_boxes():
+    return [box("vertical", [T(k, weight="bold", size="sm", color=BLUE), T(v, size="sm", color=SOFT)], backgroundColor="#EEF3F8", cornerRadius="10px", paddingAll="12px")
+            for k, v in MODE_TEXT.items()]
+
+
+# 每一種通知的卡片：(標題, 顏色, 按鈕)。內文就是 monitor.tick 寫的那一句，一個字都不改
+KINDS = {"leave": ("該出門了", AMBER, ("我到了", "查詢")), "called": ("叫到你的號碼了", GREEN, ("已叫到",)), "passed": ("已經過號", RED, ("我到了", "查詢")),
+         "ended": ("提醒結束", SLATE, ("訂閱",)), "stale": ("資料延遲中", SLATE, ("查詢",)), "doctor": ("看診醫師換人", BLUE, ("查詢",)),
+         "drift": ("看診速度和平常不一樣", BLUE, ("查詢",)), "closing": ("診間快結束了", RED, ("我到了", "查詢"))}
+
+
+def note_card(kind, sub, tag, text):
+    """一則通知的卡片。標題已經講了「該出門了」，內文開頭那一句就不重複。"""
+    title, color, buttons = KINDS.get(kind, ("通知", BLUE, ("查詢",)))
+    return text_card(color, title, [tag, label(sub)], [text.removeprefix(title + "。")], buttons)
+
+
+def away(v):
+    """「還可以離開多久」那一句（查詢的文字和卡片共用），沒得講回 None。
+    - 人已經在現場：還差 SHOW_GAP 號以上，講最晚幾點回到診間（現在 + 最快還要多久）；不到就請他留在附近。
+    - 還沒出門：講預計幾點該出門。還沒開始叫號用開診前的表（表定開診 + 表上的分鐘 − 路程，就是規則會通知的那一刻）；
+      開始叫號後用 現在 + 最快還要多久 − 路程。
+    推測：「最快還要多久」是照出門那一刻的過號率調的，拿來講更久以後的事沒有另外量過，所以只說「預計」「左右」，而且時間到還是會通知。"""
+    sub, state, at = v["sub"], v["sub"]["state"], v["at"]
+    if v["stale"] or state.get("left") and not state.get("arrived"):
+        return None
+    if state.get("arrived"):
+        if v["phase"] != "waiting":
+            return None
+        if v["k"] < mo.SHOW_GAP:
+            return "快輪到了，請留在診間附近。"
+        return v["eta"] is not None and f"要離開一下的話，請在 {at + timedelta(minutes=int(v['eta'])):%H:%M} 前回到診間。" or None
+    if v["phase"] in ("future", "nodata", "preopen"):
+        when = v["pre"]                                      # 從 0 點起算的分鐘；開診前的規則不適用是 None
+        late = v["phase"] != "future" and when is not None and v["wall"].hour * 60 + v["wall"].minute >= when
+        return None if when is None or late else f"預計 {mo.hhmm(when)} 左右該出門，會依實際進度調整，時間到會通知你。"
+    if v["phase"] == "waiting" and v["eta"] is not None and v["k"] >= mo.SHOW_GAP and v["eta"] > sub["travel"]:
+        return f"預計 {at + timedelta(minutes=int(v['eta'] - sub['travel'])):%H:%M} 左右該出門，會依實際進度調整，時間到會通知你。"
+    return None
+
+
+def help_card():
+    dot = lambda i, color: box("vertical", [T(i, color="#FFFFFF", weight="bold", size="sm", align="center", scaling=False)], width="28px", height="28px",
+                               cornerRadius="14px", backgroundColor=color, justifyContent="center", flex=0)
+    head = lambda text: T(text, weight="bold", size="md", margin="lg")
+    steps = [box("horizontal", [dot(i, color), box("vertical", [T(name, weight="bold", size="md"), T(desc, size="sm", color=SOFT)], spacing="xs")], spacing="md")
+             for i, (name, desc, color) in enumerate(HELP_STEPS, 1)]
+    modes = mode_boxes()
+    notes = [box("horizontal", [T("・", size="sm", color=SOFT, flex=0), T(x, size="sm", color=SOFT)]) for x in HELP_NOTES]
+    body = ([T(HELP_INTRO, size="md")] + steps + [{"type": "separator", "margin": "lg"}, head("兩種提醒方式")] + modes + [T("輸入「換模式」可以改。", size="xs", color=SOFT)]
+            + [{"type": "separator", "margin": "lg"}, head("要注意")] + notes + [{"type": "separator", "margin": "lg"}, T(HELP_MORE, size="xs", color=SOFT)])
+    return bubble(BLUE, "怎麼用", ["門診出門提醒"], body, [button("訂閱", style="primary", color=LINE_GREEN), button("查詢")])
+
+
+HELP = rich(HELP_INTRO + "\n\n" + "\n".join(f"{i}. {name}：{desc}" for i, (name, desc, _) in enumerate(HELP_STEPS, 1))
+            + "\n\n兩種提醒方式（輸入「換模式」可以改）\n" + "\n".join(f"{k}：{v}" for k, v in MODE_TEXT.items())
+            + "\n\n要注意\n" + "\n".join("・" + x for x in HELP_NOTES) + "\n\n" + HELP_MORE, help_card())
+
+
+WELCOME = rich(WELCOME, text_card(BLUE, "歡迎使用", ["門診出門提醒"], WELCOME.split("\n\n"), ["訂閱", "說明"]))
+ASK_MODE = rich(ASK_MODE, bubble(BLUE, "要用哪一種提醒方式？", [], mode_boxes() + [T(REQUEUE, size="sm", color=SOFT)],
+                                 [button(k, style="primary", color=BLUE) for k in MODE_TEXT]))
+
+
+def card(v):
+    """查詢的卡片。上面一條顏色講現在該做什麼（下面是科別、醫師和診次），中間是目前叫到幾號、你的號碼和進度條，下面是細節。v 是 Bot.view() 的結果；
+    每一句話都跟 Bot.status() 的文字版同一個意思。"""
+    sub, ph, n, opens = v["sub"], v["phase"], v["sub"]["n"], v["opens"]
+    if v["stale"]:
+        title, color = "資料延遲中", SLATE
+    elif ph in ("future", "nodata"):
+        title, color = {"future": "看診當天開始監看", "nodata": "還沒有叫號資料"}[ph], SLATE
+    elif ph == "reached":
+        title, color = ("叫到你的號碼了", GREEN) if v["k"] == 0 else ("已經過號", RED)
+    elif sub["state"].get("arrived"):
+        title, color = "已到現場，等叫號", GREEN
+    elif sub["state"].get("left"):
+        title, color = "該出門了", AMBER
+    else:
+        title, color = ("還沒開始叫號", SLATE) if ph == "preopen" else ("還不用出門", BLUE)
+    num = lambda cap, val, c: box("vertical", [T(cap, size="sm", color=SOFT, align="center"),
+                                               T(val, size="4xl", weight="bold", align="center", color=c, wrap=False, adjustMode="shrink-to-fit")])
+    note = lambda text, c=SOFT: T(text, size="sm", color=c)
+    tip = [box("vertical", [T(away(v), size="sm", weight="bold", color=color)], backgroundColor="#EEF3F8", cornerRadius="10px", paddingAll="12px")] if away(v) else []
+    where = [row("診間位置", v["place"])] if v["place"] else []
+    if ph in ("future", "nodata"):
+        body = [num("你的號碼", n, INK), *tip, *where, note(f"看診當天才會開始監看（表定 {opens} 開診）。" if ph == "future" else f"官網上還沒有這個診間的叫號資料（表定 {opens} 開診）。")]
+    else:
+        pct = 0 if ph == "preopen" else max(1, min(100, round(100 * v["cur"] / n)))
+        fill = [box("vertical", [{"type": "filler"}], width=f"{pct}%", height="10px", backgroundColor=color, cornerRadius="5px")] if pct else [{"type": "filler"}]
+        body = [box("horizontal", [num("目前叫到", "—" if ph == "preopen" else v["cur"], color), num("你的號碼", n, INK)]),
+                box("vertical", fill, height="10px", backgroundColor="#E1E7ED", cornerRadius="5px"),
+                T({"preopen": "診間還沒開始叫號", "waiting": f"還差 {v['k']} 號", "reached": f"已經到或過了 {n} 號"}[ph], weight="bold", align="center"), *tip]
+        if v["eta"] is not None:
+            turn = v["at"] + timedelta(minutes=int(v["eta"]))
+            body.append(row("最快輪到", f"約 {v['eta']:.0f} 分鐘後（{turn:%H:%M}）" if v["k"] >= mo.SHOW_GAP else "隨時可能輪到"))
+        if v["dl"] is not None:
+            body.append(row("最晚報到", mo.hhmm(v["dl"]) + " 前"))
+        body += where + [row("路程", f"{sub['travel']} 分鐘"), row("提醒方式", sub["mode"])]
+        if v["pace"]:
+            body.append(row("看診速度", f"每號約 {v['pace'][0]:.1f} 分鐘（平常 {v['pace'][1]:.1f}）"))
+        if ph == "reached" and v["k"] < 0:
+            body.append(note("到場後請重新插卡報到，要再等兩個順號。", RED))
+        if v["gone"]:
+            body.append(note("這個診次已經從官網消失，可能已經結束。", RED))
+    if v["stale"]:
+        body.append(note(f"資料停在 {v['stale']:%H:%M}，可能不是最新的。", RED))
+    elif v["at"]:
+        body.append(T(f"資料時間 {v['at']:%H:%M}", size="xs", color=SOFT, align="end"))
+    foot = [button("更新", "查詢", style="primary", color=BLUE)]
+    if ph != "future":
+        foot.append(button("已叫到" if ph == "reached" or sub["state"].get("arrived") else "我到了"))
+    return bubble(color, title, [v["who"], label(sub)], body, foot)
 
 def iso(t):
     return t.isoformat(timespec="seconds")
@@ -126,8 +312,28 @@ def label(sub):
     return f"{d.month}/{d.day}（{'一二三四五六日'[d.weekday()]}）{AP[sub['time_flag']]} 第 {sub['room']} 診 {sub['n']} 號"
 
 
+def named(section, doctor):
+    """「科別 某某醫師」，缺哪一項就不寫。官網上沒指定醫師的診，醫師那一欄本來就寫「不指定醫師」，不要再加一次「醫師」。"""
+    return " ".join(x for x in (section, doctor and (doctor if doctor.endswith("醫師") else doctor + "醫師")) if x)
+
+
 def who(r):
-    return "（" + " ".join(x for x in (r["section_name"], r["doctor"] and r["doctor"] + "醫師") if x) + "）"
+    return "（" + named(r["section_name"], r["doctor"]) + "）"
+
+
+def whom(conn, sub, wall):
+    """這筆訂閱的 (科別, 醫師)，盡量找；找不到的那一項是 None。
+    官網上這個診次已經出現：用它的（代診時醫師會變，收集器每一輪都更新）。還沒出現：醫師用訂閱時記下的；
+    科別看這個診間（知道醫師就限這位醫師）同一個午別過去 LOOKBACK 天掛過哪些科，只有一種才寫。
+    只知道診間號碼時不猜醫師：寫錯比不寫糟。"""
+    rows = find(conn, sub["clinic_date"], sub["time_flag"], sub["room"], wall, sub["section"])
+    if rows:
+        return rows[0]["section_name"], rows[0]["doctor"]
+    doctor, since = sub["state"].get("doctor"), (datetime.fromisoformat(sub["clinic_date"]) - timedelta(days=LOOKBACK)).date().isoformat()
+    past = conn.execute("SELECT DISTINCT section_name FROM sessions WHERE room=?1 AND time_flag=?2 AND clinic_date>=?3 AND clinic_date<=?4 "
+                        "AND (?5 IS NULL OR section=?5) AND (?6 IS NULL OR doctor=?6)",
+                        (sub["room"], sub["time_flag"], since, sub["clinic_date"], sub["section"], doctor)).fetchall()
+    return past[0][0] if len(past) == 1 else None, doctor
 
 
 def short(sub):
@@ -208,8 +414,9 @@ class Bot:
         """存結果、送通知。send(使用者, [文字]) 回 False = 沒送出去，那個訂閱這一輪當作沒跑。"""
         sent = 0
         for sub, state, notes, done in res:
-            head = f"【{AP[sub['time_flag']]} 第 {sub['room']} 診】"
-            if notes and not send(sub["line_id"], [head + t for _, t in notes]):
+            tag = named(*whom(es.ro(self.cdb), sub, now)) if notes else ""      # 每一則通知開頭標午別、診間、科別、醫師
+            head = f"【{AP[sub['time_flag']]} 第 {sub['room']} 診{' ' + tag if tag else ''}】"
+            if notes and not send(sub["line_id"], [rich(head + t, note_card(k, sub, tag, t)) for k, t in notes]):
                 continue
             st.save(self.db, sub["id"], state, notes, iso(now), done)
             if done:
@@ -258,12 +465,12 @@ class Bot:
 
     def _handle(self, uid, text, wall):
         mine, today = st.active(self.db, uid), wall.date().isoformat()
-        if text in ("訂閱", "開始", "重新訂閱") or text.startswith("表單訂閱"):
+        if text in ("訂閱", "開始", "重新訂閱") or text.startswith("訂閱 "):
             self.talk.pop(uid, None)
             if len(mine) >= MAX_SUBS:
                 return [f"同時最多 {MAX_SUBS} 個訂閱。請先「取消」一個再訂閱。"], MENU
-            if text.startswith("表單訂閱"):
-                return self.form(uid, [x.strip() for x in text.split("\n")], wall)
+            if text.startswith("訂閱 "):                   # 表單送出的那一行
+                return self.form(uid, text, wall)
             opts = whens(wall)
             self.talk[uid] = {"step": "when"}
             note = "" if wall.weekday() < 5 else "今天沒有支援的門診（目前只支援週一到週五的上午、下午診）。\n"
@@ -283,7 +490,10 @@ class Bot:
         if text in ("查詢", "狀態"):
             if not mine:
                 return ["目前沒有進行中的訂閱。按「訂閱」開始。"], ["訂閱"]
-            return ["\n\n".join(self.status(x, wall) for x in mine)], MENU
+            views = [self.view(x, wall) for x in mine]        # 文字版和卡片版；好幾個訂閱就左右滑
+            cards = [card(v) for v in views]
+            return [rich("\n\n".join(self.status(v["sub"], wall, v) for v in views),
+                         cards[0] if len(cards) == 1 else {"type": "carousel", "contents": cards})], MENU
         if text in ("取消", "我到了", "已叫到"):                # 可能是在講哪幾筆：只有一筆就直接做，好幾筆才問
             subs = mine
             if text in FEEDBACK:
@@ -309,8 +519,10 @@ class Bot:
             self.recent[uid][sub["id"]].add(FEEDBACK[text])
             return [f"謝謝回報。{label(sub)} 的燈號已經到你的號碼，這筆提醒已經結束了。"], MENU
         if text == "我到了":
-            st.save(self.db, sub["id"], dict(sub["state"], arrived=True), [], iso(wall))
-            return [f"收到，不會再提醒你出門。燈號到 {sub['n']} 號時會通知你；看完診請按「已叫到」。\n\n" + self.status(sub, wall)], ["查詢", "已叫到"]
+            sub = dict(sub, state=dict(sub["state"], arrived=True))      # 下面的進度要用按了之後的狀態（不然還在講幾點該出門）
+            st.save(self.db, sub["id"], sub["state"], [], iso(wall))
+            v = self.view(sub, wall)
+            return [f"收到，不會再提醒你出門。燈號到 {sub['n']} 號時會通知你；看完診請按「已叫到」。", rich(self.status(sub, wall, v), card(v))], ["查詢", "已叫到"]
         st.save(self.db, sub["id"], sub["state"], [], iso(wall), done=True)
         return [f"謝謝回報，{label(sub)} 的提醒結束了。"], MENU
 
@@ -437,22 +649,23 @@ class Bot:
             self.opts = (key, json.dumps(body, ensure_ascii=False).encode())
         return self.opts[1]
 
-    def form(self, uid, lines, wall):
-        """表單送出的訂閱（liff.html 的 send()）。六行：表單訂閱／時段／醫師（科別）第 N 診／號碼／路程／提醒方式。
-        這是使用者送來的文字，每一項都重新檢查；診次要在現在的清單裡，號碼的檢查和對話共用。"""
+    def form(self, uid, text, wall):
+        """表單送出的訂閱（liff.html 的 message()）。一行，用空白隔開：
+            訂閱 今天下午 吳尚儒 2327診 5號 路程30分 不過號
+        這一行會以使用者自己的訊息出現在聊天室，所以盡量短。同一個時段、同一位醫師在同一個診間掛兩個科別時，
+        表單會在醫師後面加（科別）。這是使用者送來的文字，每一項都重新檢查；診次要在現在的清單裡，號碼的檢查和對話共用。"""
         bad = ["表單的內容看不懂。請重新開啟表單再送一次，或輸入「訂閱」用對話的方式。"], MENU
-        lines = [x for x in lines if x]
-        # 全形括號已經被 norm 轉成半形。先擋長度：這個樣式遇到很長的「()第()第…」會算到幾十秒，整個 Bot 跟著停住
-        # （資料裡這一行最長 25 個字）
-        m = re.fullmatch(r"(.+?)\((.*)\)第 ?(\S+?) ?診", lines[2]) if len(lines) == 6 and len(lines[2]) <= 80 else None
+        w = text.split() if len(text) <= 80 else []          # 先擋長度：正常的最長不到 50 個字
+        m = re.fullmatch(r"([^()]+)(?:\(([^()]*)\))?", "".join(w[2:-4])) if len(w) >= 7 and w[-4].endswith("診") else None      # 全形括號已經被 norm 轉成半形
         if not m:
             return bad
-        got, n, travel, mode = choose({k: (k, v) for k, v in whens(wall).items()}, lines[1]), number(lines[3], MAX_N), number(lines[4], MAX_TRAVEL), lines[5]
+        got, room, n, travel, mode = choose({k: (k, v) for k, v in whens(wall).items()}, w[1]), w[-4][:-1], number(w[-3], MAX_N), number(w[-2], MAX_TRAVEL), w[-1]
         if got is None or n is None or travel is None or mode not in es.MODES:
             return bad
         conn, (when, (date, flag)) = es.ro(self.cdb), got
+        flat = lambda x: "".join(norm(x or "").split())
         rows = [r for r in candidates(conn, date, flag, wall, self.clock(conn, wall)[0])
-                if (norm(r["doctor"] or ""), norm(r["section_name"] or ""), r["room"]) == (m[1], m[2], m[3])]
+                if (flat(r["doctor"]), r["room"]) == (m[1], room) and m[2] in (None, flat(r["section_name"]))]
         if not rows:
             return ["這個診次現在不在清單裡（可能已經結束，或換了診間）。請重新開啟表單再選一次。"], MENU
         t = self.talk[uid] = {"date": date, "flag": flag, "when": when}
@@ -493,35 +706,62 @@ class Bot:
             self.apply(res, now, lambda to, texts: notes.extend(texts) or True)
         if not notes:                                        # 沒有要通知的：順便講目前的進度（不重複第一行）
             lines += self.status(sub, wall).split("\n")[1:]
-        return ["\n".join(lines)] + notes, ["查詢", "我到了", "取消"]
+        done = text_card(GREEN, "訂閱成功", [t["who"][1:-1], label(sub)], [row("路程", f"{t['travel']} 分鐘"), row("提醒方式", mode)] +
+                         [T(x, size="sm") for x in lines[1:]], ["查詢"])
+        return [rich("\n".join(lines), done)] + notes, ["查詢", "我到了", "取消"]
 
-    def status(self, sub, wall):
-        conn, head = es.ro(self.cdb), label(sub)
-        opens = mo.hhmm(fl.OPENS[sub["time_flag"]])
+    def view(self, sub, wall):
+        """查詢要的東西整理成一個 dict：status() 把它寫成文字，card() 畫成卡片，兩邊是同一份數字。
+        phase：future 不是今天／nodata 官網還沒有這個診次／preopen 還沒開始叫號／waiting 還沒輪到／reached 已經到或過了。"""
+        conn = es.ro(self.cdb)
+        v = {"sub": sub, "who": named(*whom(conn, sub, wall)), "opens": mo.hhmm(fl.OPENS[sub["time_flag"]]), "phase": "future", "cur": None, "k": None,
+             "eta": None, "dl": None, "gone": False, "stale": None, "at": None, "pace": None}
+        place = conn.execute("SELECT room_place FROM sessions WHERE room=? AND clinic_date<=? AND room_place<>'' ORDER BY clinic_date DESC, id DESC LIMIT 1",
+                             (sub["room"], sub["clinic_date"])).fetchone()      # 診間位置：這個診間最近一次有寫的（同一個診間不會搬）
+        v["place"] = place[0] if place else None
+        pre = po.arrive(sub)                                 # 開診前的規則：表定開診 + 表上的分鐘 − 路程 = 會通知出門的那一刻
+        v["pre"], v["wall"] = None if pre is None else fl.OPENS[sub["time_flag"]] + pre - sub["travel"], wall
         if sub["clinic_date"] != wall.date().isoformat():
-            return f"{head}\n看診當天才會開始監看（表定 {opens} 開診）。"
+            return v
         now, fresh, poll = self.clock(conn, wall)
         rows = find(conn, sub["clinic_date"], sub["time_flag"], sub["room"], wall, sub["section"])
         s = es.load_session(conn, rows[0]["id"], wall) if rows else None
         o = mo.observe(self.ctx or NOCTX, s, now) if s else {"cur": None}
         if o["cur"] is None:
-            return f"{head}\n官網上還沒有這個診間的叫號資料（表定 {opens} 開診）。"
+            return dict(v, phase="nodata")
         n, k = sub["n"], sub["n"] - o["cur"]
-        lines = [head, f"目前叫到 {o['cur']} 號，還差 {k} 號。" if k > 0 else f"目前叫到 {o['cur']} 號，已經到或過了 {n} 號。"]
+        v.update(phase="waiting" if k > 0 else "reached", cur=o["cur"], k=k, dl=o["dl"], gone=o["gone"], at=poll,
+                 pace=(o["today"], o["usual"]) if o["today"] and o["usual"] else None)
         if not o["called"]:
-            lines[1] = "診間還沒開始叫號。"
+            v["phase"] = "preopen"
         elif k > 0 and self.ctx and self.ctx["today"] == sub["clinic_date"]:
             got = es.earliest(self.B, self.ctx, s, now, n, sub["mode"], sub["travel"])
-            if got:
-                lines.append(f"最快約 {got[0]:.0f} 分鐘後輪到。" if k >= mo.SHOW_GAP else "隨時可能輪到。")
-        if o["dl"] is not None:
-            lines.append(f"診間公告請在 {mo.hhmm(o['dl'])} 前報到。")
-        if o["gone"]:
-            lines.append("這個診次已經從官網消失，可能已經結束。")
+            v["eta"] = got[0] if got else None
         if not fresh or (wall - poll).total_seconds() > mo.STALE_MIN * 60:
-            lines.append(f"（資料停在 {poll:%H:%M}，可能不是最新的）")
-        return "\n".join(lines)
+            v["stale"] = poll
+        return v
 
+    def status(self, sub, wall, v=None):
+        v = v or self.view(sub, wall)
+        head, ph, n = label(sub) + (f"（{v['who']}）" if v["who"] else ""), v["phase"], sub["n"]
+        place, tip = [f"診間位置：{v['place']}"] if v["place"] else [], [away(v)] if away(v) else []
+        if ph == "future":
+            return "\n".join([head, f"看診當天才會開始監看（表定 {v['opens']} 開診）。"] + tip + place)
+        if ph == "nodata":
+            return "\n".join([head, f"官網上還沒有這個診間的叫號資料（表定 {v['opens']} 開診）。"] + tip + place)
+        lines = [head, {"preopen": "診間還沒開始叫號。", "waiting": f"目前叫到 {v['cur']} 號，還差 {v['k']} 號。",
+                        "reached": f"目前叫到 {v['cur']} 號，已經到或過了 {n} 號。"}[ph]]
+        if v["eta"] is not None:
+            lines.append(f"最快約 {v['eta']:.0f} 分鐘後輪到。" if v["k"] >= mo.SHOW_GAP else "隨時可能輪到。")
+        lines += tip
+        if v["dl"] is not None:
+            lines.append(f"診間公告請在 {mo.hhmm(v['dl'])} 前報到。")
+        lines += place
+        if v["gone"]:
+            lines.append("這個診次已經從官網消失，可能已經結束。")
+        if v["stale"]:
+            lines.append(f"（資料停在 {v['stale']:%H:%M}，可能不是最新的）")
+        return "\n".join(lines)
 
 # ---------- LINE ----------
 
@@ -532,11 +772,12 @@ def valid(secret, body, signature):
 
 
 def messages(texts, quick=()):
-    """LINE 的訊息物件。一次最多 5 則，多的併進最後一則；快速回覆掛在最後一則，按鈕文字最多 20 個字。"""
+    """LINE 的訊息物件。一次最多 5 則，多的併進最後一則；快速回覆掛在最後一則，按鈕文字最多 20 個字。
+    有卡片版本的（rich()）送卡片，原本的文字當成替代文字（通知預覽用，最多 400 個字）。"""
     texts = texts[:4] + ["\n\n".join(texts[4:])] if len(texts) > 5 else texts
-    out = [{"type": "text", "text": t[:5000]} for t in texts]
+    out = [{"type": "flex", "altText": t[:400], "contents": t.flex} if getattr(t, "flex", None) else {"type": "text", "text": t[:5000]} for t in texts]
     if quick and out:
-        out[-1]["quickReply"] = {"items": [{"type": "action", "action": {"type": "message", "label": q[:20], "text": q}} for q in quick[:13]]}
+        out[-1]["quickReply"] = {"items": [{"type": "action", "action": dict(action(q), label=q[:20])} for q in quick[:13]]}
     return out
 
 
@@ -562,6 +803,9 @@ def pusher(token, call=call, wait=time.sleep):
         key = str(uuid.uuid4())                              # 同一個 key 重試，LINE 不會重複送（409 = 之前那次其實有送到）
         for i in range(3):
             code = call(token, "push", {"to": to, "messages": messages(texts)}, key)
+            if code == 400 and any(getattr(t, "flex", None) for t in texts):      # LINE 不收這張卡片：改送純文字，通知不能因此掉了
+                texts, key = [str(t) for t in texts], str(uuid.uuid4())
+                code = call(token, "push", {"to": to, "messages": messages(texts)}, key)
             if code in (200, 409) or 400 <= code < 500:
                 return True
             wait(1 + i)
@@ -595,7 +839,7 @@ def serve(cdb, bundle, sdb, port):
         raise SystemExit("要先設定環境變數 LINE_CHANNEL_SECRET 和 LINE_CHANNEL_ACCESS_TOKEN。")
     bot = Bot(cdb, es.load(bundle), sdb, pusher(token), quota(token))
     with open(os.path.join(HERE, "liff.html"), encoding="utf-8") as fh:      # 表單頁面；LIFF_ID 不是機密，只是 LINE 給這個表單的編號
-        page = fh.read().replace("__LIFF_ID__", os.environ.get("LIFF_ID", "")).encode()
+        page = fh.read().replace("__LIFF_ID__", LIFF_ID).encode()
 
     def on_event(ev):
         src = ev.get("source", {})
@@ -611,7 +855,8 @@ def serve(cdb, bundle, sdb, port):
             texts, quick = bot.handle(uid, msg.get("text", "") if msg.get("type") == "text" else "", wall)
         else:
             return
-        call(token, "reply", {"replyToken": ev["replyToken"], "messages": messages(texts, quick)})
+        if call(token, "reply", {"replyToken": ev["replyToken"], "messages": messages(texts, quick)}) == 400:      # 卡片不被接受：改送純文字
+            call(token, "reply", {"replyToken": ev["replyToken"], "messages": messages([str(t) for t in texts], quick)})
 
     class Hook(BaseHTTPRequestHandler):
         def answer(self, code, body=b"", ctype="text/plain"):
@@ -673,7 +918,7 @@ def chat(cdb, bundle, at):
             return print()
         skip = re.fullmatch(r"\+(\d+)", line)
         if line and not skip:
-            texts, quick = bot.handle("chat", line.replace("\\n", "\n"), wall)      # 表單的訊息有好幾行：打 \\n 代表換行
+            texts, quick = bot.handle("chat", line, wall)
             print("\n".join("  " + x for t in texts for x in t.split("\n")) + (f"\n  〔{'｜'.join(quick)}〕" if quick else ""))
         for _ in range(int(skip[1]) if skip else 1):
             wall += timedelta(minutes=1)
@@ -689,6 +934,47 @@ def selftest():
     assert not valid("secret", b'{"events":[1]}', "x") and not valid("secret", b"", None)
     m = messages(["a"] * 7, ["訂閱", "查" * 30])
     assert len(m) == 5 and m[4]["text"] == "a\n\na\n\na" and len(m[4]["quickReply"]["items"][1]["action"]["label"]) == 20 and "quickReply" not in m[0]
+    # 卡片：有卡片版本的送 flex，原本的文字當替代文字（最多 400 字）；快速回覆照樣掛在最後一則
+    m = messages([HELP], ["訂閱"])
+    assert m[0]["type"] == "flex" and m[0]["contents"]["type"] == "bubble" and len(m[0]["altText"]) == 400 and "quickReply" in m[0]
+    assert all(x in HELP for x in ("1. 訂閱", "4. 已叫到", "少等", "不過號", "重新插卡", "不是臺中榮總的官方服務", "刪除我的資料")) and json.dumps(m)
+    # 查詢的卡片：標題和顏色跟著狀態走，進度條是 目前叫到／你的號碼
+    V = lambda phase, state=None, **kw: dict({"sub": {"clinic_date": "2026-11-23", "time_flag": "A", "room": "127", "n": 40, "travel": 20, "mode": "少等", "state": state or {}},
+                                              "who": "心臟內科 王小明醫師", "place": "門診大樓前棟三樓", "pre": None, "wall": datetime(2026, 11, 23, 9, 0, tzinfo=TZ), "opens": "08:30", "phase": phase, "cur": None, "k": None, "eta": None, "dl": None, "gone": False, "stale": None, "at": None, "pace": None}, **kw)
+    head = lambda v: (card(v)["header"]["contents"][0]["text"], card(v)["header"]["backgroundColor"])
+    wait = V("waiting", cur=10, k=30, eta=42.4, dl=11 * 60 + 30, pace=(4.2, 3.5), at=datetime(2026, 11, 23, 9, 0, tzinfo=TZ))
+    assert head(wait) == ("還不用出門", BLUE) and head(V("waiting", {"left": True}, cur=30, k=10)) == ("該出門了", AMBER)
+    assert head(V("waiting", {"left": True, "arrived": True}, cur=30, k=10)) == ("已到現場，等叫號", GREEN) and head(V("preopen", cur=0, k=40)) == ("還沒開始叫號", SLATE)
+    assert head(V("reached", cur=40, k=0)) == ("叫到你的號碼了", GREEN) and head(V("reached", cur=45, k=-5)) == ("已經過號", RED)
+    assert head(V("future")) == ("看診當天開始監看", SLATE) and head(V("nodata")) == ("還沒有叫號資料", SLATE) and head(dict(wait, stale=wait["at"])) == ("資料延遲中", SLATE)
+    flat = json.dumps(card(wait), ensure_ascii=False)
+    assert all(x in flat for x in ('"width": "25%"', "還差 30 號", "約 42 分鐘後", "11:30 前", "每號約 4.2 分鐘（平常 3.5）", "資料時間 09:00", "我到了", "心臟內科 王小明醫師", "診間位置", "門診大樓前棟三樓", "11/23（一）上午 第 127 診 40 號"))
+    assert '"width"' not in json.dumps(card(V("preopen", cur=0, k=40))["body"]["contents"][1]) and "已叫到" in json.dumps(card(V("reached", cur=45, k=-5)), ensure_ascii=False)
+    # 還可以離開多久：人在現場講最晚幾點回來（不到 SHOW_GAP 號就請他留著）；還沒出門講預計幾點該出門；已經在路上不講
+    assert away(wait) == "預計 09:22 左右該出門，會依實際進度調整，時間到會通知你。" and "預計 09:22" in flat           # 9:00 + 42 − 路程 20
+    assert away(dict(wait, sub=dict(wait["sub"], state={"left": True, "arrived": True}))) == "要離開一下的話，請在 09:42 前回到診間。"
+    assert away(V("waiting", {"left": True, "arrived": True}, cur=36, k=4, eta=3, at=wait["at"])) == "快輪到了，請留在診間附近。"
+    assert away(V("waiting", {"left": True}, cur=30, k=10, eta=20, at=wait["at"])) is None and away(dict(wait, stale=wait["at"])) is None
+    assert away(V("future", pre=8 * 60 + 5)) == "預計 08:05 左右該出門，會依實際進度調整，時間到會通知你。" and away(V("future")) is None
+    assert away(V("preopen", cur=0, k=40, pre=9 * 60 + 30)) and away(V("preopen", cur=0, k=40, pre=8 * 60 + 5)) is None      # 時間已經過了就不講
+    # 通知、歡迎、問提醒方式都是卡片；文字一個字不改，當替代文字
+    nc = note_card("leave", wait["sub"], "心臟內科 王小明醫師", "該出門了。目前叫到 58 號，你是 62 號。")
+    assert [x["text"] for x in nc["header"]["contents"]] == ["該出門了", "心臟內科 王小明醫師", "11/23（一）上午 第 127 診 40 號"] and nc["header"]["backgroundColor"] == AMBER
+    assert nc["body"]["contents"][0]["text"] == "目前叫到 58 號，你是 62 號。" and [b["action"]["text"] for b in nc["footer"]["contents"]] == ["我到了", "查詢"]
+    assert set(KINDS) == {"leave", "called", "passed", "ended", "stale", "doctor", "drift", "closing"} and WELCOME.flex and ASK_MODE.flex and "少等：" in ASK_MODE
+    # 「訂閱」：有表單時，快速回覆和卡片的按鈕都開表單（跟選單一樣）；其他按鈕照舊送文字；沒有表單就送文字
+    global LIFF_ID
+    assert messages(["a"], ["訂閱", "查詢"])[0]["quickReply"]["items"][0]["action"] == {"type": "message", "label": "訂閱", "text": "訂閱"}
+    LIFF_ID = "1234-abcd"
+    q = messages(["a"], ["訂閱", "查詢"])[0]["quickReply"]["items"]
+    assert q[0]["action"] == {"type": "uri", "label": "訂閱", "uri": "https://liff.line.me/1234-abcd"} and q[1]["action"]["type"] == "message"
+    assert button("訂閱")["action"]["type"] == "uri" and button("更新", "查詢")["action"] == {"type": "message", "label": "更新", "text": "查詢"}
+    assert help_card()["footer"]["contents"][0]["action"]["type"] == "uri" and note_card("ended", wait["sub"], "", "x")["footer"]["contents"][0]["action"]["type"] == "uri"
+    LIFF_ID = ""
+    # 卡片被 LINE 拒絕（400）：同一則改用純文字再送一次，通知不能掉
+    sent = []
+    fake = lambda token, path, body, key: sent.append(body["messages"][0]["type"]) or (400 if body["messages"][0]["type"] == "flex" else 200)
+    assert pusher("tok", fake, lambda s: None)("U", [rich("文字", nc)]) and sent == ["flex", "text"]
     assert norm(" １２７診 ") == "127診" and number("第 35 號", 500) == 35 and number("0", 500) is None and number("abc", 500) is None
     at = lambda h, m, d=23: datetime(2026, 11, d, h, m, tzinfo=TZ)           # 11/23 是週一
     assert list(whens(at(8, 0))) == ["今天上午", "今天下午", "明天上午", "明天下午"]
@@ -786,10 +1072,11 @@ def selftest():
     sess(4, "127", "CV", at(8, 5), at(8, 40))
     obs(4, at(8, 30), 3), obs(4, at(8, 40), 8), poll(at(8, 40))
     keep, es.earliest = es.earliest, lambda *a: (12.0, 5)                    # 這裡沒有模型；只看查詢怎麼講
-    assert "還差 5 號。\n隨時可能輪到。" in say("查詢", at(8, 31), "U2")[0][0]
+    got = say("查詢", at(8, 31), "U2")[0][0]
+    assert "還差 5 號。\n隨時可能輪到。" in got and got.flex["type"] == "bubble" and "還差 5 號" in json.dumps(got.flex, ensure_ascii=False)       # 文字和卡片是同一份數字
     es.earliest = keep
     n = len(pushed)
-    assert bot.step(at(8, 40)) == 2 and {to: t[0] for to, t in pushed[n:]}["U1"] == "【上午 第 127 診】燈號到 8 號了，請進診間。" and not subs() and not subs("U2")
+    assert bot.step(at(8, 40)) == 2 and {to: t[0] for to, t in pushed[n:]}["U1"] == "【上午 第 127 診 CV科 王CV醫師】燈號到 8 號了，請進診間。" and pushed[-1][1][0].flex["header"]["contents"][0]["text"] == "叫到你的號碼了" and not subs() and not subs("U2")
     assert bot.db.execute("SELECT count(*) FROM subscriptions WHERE line_id IS NOT NULL").fetchone()[0] == 0
     assert "謝謝回報" in say("已叫到", at(8, 41))[0][0] and "沒有進行中" in say("查詢", at(8, 41))[0][0]      # 結束之後才按：照樣記成回報
     assert [tuple(r) for r in bot.db.execute("SELECT sub_id, kind FROM feedback ORDER BY id")][-1] == (list(bot.recent["U1"])[0], "called")
@@ -802,18 +1089,21 @@ def selftest():
     assert "已經結束了" in say("127", at(9, 0))[0][0]
     c.execute("INSERT INTO sessions VALUES (9,'2026-11-20','A','55','X','X科','','王',NULL,?,?)", (iso(at(8, 0, 20)), iso(at(9, 0, 20)))) and c.commit()
     assert "官網上沒有叫號資料" in say("55", at(9, 30))[0][0] and say("取消", at(9, 30))[0] == ["好，這次先不訂閱。"]
-    # 表單：清單裡有今天看得到的和依過去紀錄猜的；送出的六行文字照樣每一項都檢查
+    # 表單：清單裡有今天看得到的和依過去紀錄猜的；送出的那一行字照樣每一項都檢查
     o = json.loads(bot.options(at(7, 30)))
     assert [x["label"] for x in o["slots"]] == ["今天上午"] and o["travels"] == list(TRAVELS) and o["modes"] == ["少等", "不過號"]
     assert {"d": "陳大文", "s": "胃腸肝膽科", "g": "內科系門診", "r": "301", "guess": True} in o["slots"][0]["doctors"]
     assert not any(x["r"] == "305" for x in o["slots"][0]["doctors"])           # 週四的診間不會出現在週一
-    sent = "表單訂閱\n今天上午\n陳大文（胃腸肝膽科）第 301 診\n12 號\n路程 20 分鐘\n不過號"      # liff.html 的 message() 送的就是這樣
+    sent = "訂閱 今天上午 陳大文 301診 12號 路程20分 不過號"                  # liff.html 的 message() 送的就是這樣
     texts, _ = say(sent, at(7, 30), "U5")
     assert "已訂閱：11/23（一）上午 第 301 診 12 號（胃腸肝膽科 陳大文醫師），路程 20 分鐘，不過號" in texts[0] and "過去的門診推測" in texts[0]
+    assert [x["text"] for x in texts[0].flex["header"]["contents"]] == ["訂閱成功", "胃腸肝膽科 陳大文醫師", "11/23（一）上午 第 301 診 12 號"]
     assert subs("U5")[0]["state"]["doctor"] == "陳大文" and st.mode_of(bot.db, "U5") == "不過號" and "U5" not in bot.talk
-    assert "看不懂" in say("表單訂閱\n今天上午\n陳大文", at(7, 30), "U5")[0][0]
-    assert "看不懂" in say(sent.replace("陳大文", "陳" * 100), at(7, 30), "U5")[0][0]      # 太長的一行不進樣式比對（沒擋的話會回「不在清單裡」）
-    assert "看不懂" in say(sent.replace("12 號", "0 號"), at(7, 30), "U5")[0][0] and "看不懂" in say(sent.replace("不過號", "隨便"), at(7, 30), "U5")[0][0]
+    assert "看不懂" in say("訂閱 今天上午 陳大文", at(7, 30), "U5")[0][0] and "看不懂" in say("訂閱 " + "()第" * 1600, at(7, 30), "U5")[0][0]
+    assert "看不懂" in say(sent.replace("陳大文", "陳" * 100), at(7, 30), "U5")[0][0]      # 太長的不處理（沒擋的話會回「不在清單裡」）
+    assert "看不懂" in say(sent.replace("12號", "0號"), at(7, 30), "U5")[0][0] and "看不懂" in say(sent.replace("不過號", "隨便"), at(7, 30), "U5")[0][0]
+    assert "已訂閱" in say(sent.replace("陳大文", "陳大文（胃腸肝膽科）"), at(7, 30), "U5")[0][0] and len(subs("U5")) == 1      # 帶科別也認得；同一個診次再訂 = 取代
+    assert "不在清單裡" in say(sent.replace("陳大文", "陳大文（骨科）"), at(7, 30), "U5")[0][0]
     assert "不在清單裡" in say(sent.replace("301", "999"), at(7, 30), "U5")[0][0] and len(subs("U5")) == 1
     say("取消", at(7, 30), "U5")
     # 按鈕上有全形括號（下週一的診次）：使用者的字被轉成半形之後還是要認得
@@ -863,7 +1153,8 @@ def selftest():
         texts, _ = say(text, at(9, 4), "U3")
     a, b = subs("U3")
     assert (a["section"], a["n"], b["section"], b["n"]) == ("ORT", 30, "PEDO", 45) and "已經取消" not in texts[0]
-    assert say("查詢", at(9, 5), "U3")[0][0].count("第 2892 診") == 2
+    got = say("查詢", at(9, 5), "U3")[0][0]
+    assert got.count("第 2892 診") == 2 and got.flex["type"] == "carousel" and len(got.flex["contents"]) == 2                    # 兩個訂閱：兩張卡片左右滑
     texts, quick = say("我到了", at(9, 5), "U3")
     assert texts == ["是哪一個？"] and quick == ["11/23上午 2892診 30號", "11/23上午 2892診 45號", "取消"]
     assert "請從下面選" in say("第一個", at(9, 5), "U3")[0][0] and "不會再提醒" in say(quick[1], at(9, 5), "U3")[0][0]
@@ -898,6 +1189,18 @@ def selftest():
     say("訂閱", at(9, 0, 25))
     assert "已經刪除" in say("刪除我的資料", at(9, 0, 25))[0][0] and st.mode_of(bot.db, "U1") is None and "U1" not in bot.talk
     assert "今天沒有支援的門診" in say("訂閱", at(9, 0, 28))[0][0]
+    # 科別和醫師：盡量找，不亂猜
+    conn = es.ro(path)
+    S = lambda room, date="2026-11-23", section=None, doctor=None: {"clinic_date": date, "time_flag": "A", "room": room, "section": section,
+                                                                     "state": {"doctor": doctor} if doctor else {}}
+    assert whom(conn, S("2892", section="PEDO"), at(9, 0)) == ("PEDO科", "王PEDO")                 # 官網上已經有這個診次：用它的
+    assert whom(conn, S("301", "2026-11-30", doctor="陳大文"), at(9, 0)) == ("胃腸肝膽科", "陳大文")   # 還沒出現：醫師是訂閱時記的，科別看他在這個診間掛過的
+    assert whom(conn, S("2892", "2026-11-30"), at(9, 0)) == (None, None)                           # 這個診間掛過兩個科、也不知道醫師：都不寫
+    assert "門診大樓前棟三樓" in json.dumps(card(V("future")), ensure_ascii=False) and "診間位置" not in json.dumps(card(V("future", place=None)), ensure_ascii=False)
+    c.execute("UPDATE sessions SET room_place='門診大樓前棟三樓' WHERE id=1") and c.commit()                 # 127 診以前出現過，有寫位置
+    v = bot.view(dict(S("127", "2026-11-30"), n=5, travel=20, mode="少等"), at(9, 0))
+    assert v["place"] == "門診大樓前棟三樓" and v["phase"] == "future" and bot.status(v["sub"], at(9, 0), v).endswith("診間位置：門診大樓前棟三樓")
+    assert named("一般牙科", "不指定醫師") == "一般牙科 不指定醫師" and named(None, "王小明") == "王小明醫師" and named(None, None) == ""
     print("selftest OK")
 
 

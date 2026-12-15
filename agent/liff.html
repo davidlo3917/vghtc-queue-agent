@@ -2,8 +2,8 @@
 <!--
 訂閱出門提醒的表單（LIFF）。由 agent/linebot.py 在 /liff/ 提供，__LIFF_ID__ 在那裡換成真的編號。
 - 清單（哪個時段有哪些醫師、在哪個診間）從 options 讀，只有官網本來就公開的資料。
-- 送出：用 liff.sendMessages 以使用者的身分在聊天室送一則「表單訂閱」開頭的六行文字，Bot 收到後處理並回覆
-  （linebot.py 的 Bot.form；那六行的格式兩邊要一致）。這一頁不送任何資料到別的地方。
+- 送出：用 liff.sendMessages 以使用者的身分在聊天室送一行字（例如「訂閱 今天下午 吳尚儒 2327診 5號 路程30分 不過號」），Bot 收到後處理並回覆
+  （linebot.py 的 Bot.form；那一行的格式兩邊要一致）。這一頁不送任何資料到別的地方。
 - 只在 LINE 裡、從聊天室開啟時才能送出；其他情況顯示說明，不讓人白填。
 - 字和按鈕都放大，給年長的使用者用。只用瀏覽器內建的東西，沒有框架。
 -->
@@ -152,10 +152,13 @@ function check() {
   $("msg").textContent = "";
 }
 
-// 送給 Bot 的六行文字。格式要和 linebot.py 的 Bot.form 一致
+// 送給 Bot 的那一行字，例如「訂閱 今天下午 吳尚儒 2327診 5號 路程30分 不過號」。格式要和 linebot.py 的 Bot.form 一致。
+// 這一行會以使用者自己的訊息出現在聊天室，所以盡量短；同一位醫師在同一個診間掛兩個科別時才在後面加（科別）
 function message() {
   const x = picked();
-  return ["表單訂閱", slot.label, `${x.d}（${x.s}）第 ${x.r} 診`, `${inRange("n", 500)} 號`, `路程 ${inRange("travel", 180)} 分鐘`, mode()].join("\n");
+  const twice = slot.doctors.some(y => y !== x && y.d === x.d && y.r === x.r);
+  const who = (x.d + (twice ? `（${x.s}）` : "")).replace(/\s/g, "");
+  return ["訂閱", slot.label, who, `${x.r}診`, `${inRange("n", 500)}號`, `路程${inRange("travel", 180)}分`, mode()].join(" ");
 }
 
 async function send() {
