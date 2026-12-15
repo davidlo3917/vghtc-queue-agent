@@ -1,0 +1,19 @@
+<!-- LINE 官方帳號的大頭貼。改完重新輸出：rsvg-convert -w 640 agent/avatar.svg -o agent/avatar.png
+     LINE 會裁成圓形，所以內容都放在中間的圓裡。顏色跟選單（richmenu.py）一樣。沒有用醫院的標誌：這不是院方的帳號。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640">
+  <rect width="640" height="640" fill="#2F5D8A"/>
+  <!-- 叫號燈：白色的號碼牌 -->
+  <rect x="94" y="238" width="376" height="262" rx="52" fill="#fff"/>
+  <text x="268" y="364" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="700" font-size="212"
+        text-anchor="middle" dominant-baseline="central" fill="#1c2530" letter-spacing="-4">12</text>
+  <!-- 通知：綠色的鈴鐺 -->
+  <g transform="translate(464 234)">
+    <circle r="100" fill="#2F5D8A"/>
+    <circle r="84" fill="#06C755"/>
+    <g fill="#fff">
+      <path d="M-34 20 V-6 A34 34 0 0 1 34 -6 V20 L46 34 H-46 Z"/>
+      <circle cy="-42" r="8"/>
+      <path d="M-13 42 A13 13 0 0 0 13 42 Z"/>
+    </g>
+  </g>
+</svg>

@@ -2,7 +2,7 @@
 """Rich Menu：聊天室下方固定的按鈕，按了就送出跟打字一樣的文字（訂閱、查詢、我到了、已叫到、取消、說明）。
 
     python3 agent/richmenu.py apply      # 建立選單、上傳 agent/richmenu.png、設成所有人的預設；之前用這支程式建的舊選單刪掉
-    python3 agent/richmenu.py draw       # 重畫 agent/richmenu.png（要 Pillow；只有改按鈕時才需要）
+    python3 agent/richmenu.py draw       # 重畫 agent/richmenu.png（要 rsvg-convert：brew install librsvg；只有改按鈕或樣子時才需要）
     python3 agent/richmenu.py --selftest
 
 apply 從專案根目錄的 .env 讀 LINE_CHANNEL_ACCESS_TOKEN（同 deploy.sh），不會把它印出來。
@@ -20,8 +20,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PNG = os.path.join(HERE, "richmenu.png")
 NAME = "vghtc-queue-agent"
 W, H, COLS = 2500, 843, 3                       # 小尺寸的選單（寬 2500、高 843），兩列三欄
-BUTTONS = (("訂閱", "設定出門提醒", "#06C755"), ("查詢", "看現在叫到幾號", "#2F5D8A"), ("我到了", "到診間後按", "#2F5D8A"),
-           ("已叫到", "看完診後按", "#2F5D8A"), ("取消", "取消提醒", "#5F6B76"), ("說明", "怎麼用", "#5F6B76"))
+# (按鈕的字, 說明, 顏色)。第一個是主要的動作；其他的顏色只用在圖示上（淡色的圓底是同一個顏色調淡）
+BUTTONS = (("訂閱", "設定出門提醒", "#06C755"), ("查詢", "看現在叫到幾號", "#2F5D8A"), ("我到了", "到診間後按", "#B26A00"),
+           ("已叫到", "看完診後按", "#0B8A43"), ("取消", "取消提醒", "#C4432F"), ("說明", "怎麼用", "#5F6B76"))
 
 
 def menu(liff_id=""):
@@ -35,20 +36,52 @@ def menu(liff_id=""):
                       for i, (text, _, _) in enumerate(BUTTONS)]}
 
 
+# 圖示：畫在 24×24 的格子裡，線寬 2、圓頭，同一套畫法。「查詢」是叫號燈的號碼牌，跟大頭貼（avatar.svg）同一個圖
+ICONS = {
+    "訂閱": '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.6 2H4.4z"/><path d="M10 21a2.1 2.1 0 0 0 4 0M12 5V3.4"/>',
+    "查詢": '<rect x="3" y="5.5" width="18" height="13" rx="3.2"/>'
+            '<text x="12" y="12.3" font-family="Helvetica Neue, Arial, sans-serif" font-size="8" font-weight="700" text-anchor="middle" '
+            'dominant-baseline="central" fill="currentColor" stroke="none">12</text>',
+    "我到了": '<path d="M12 21.2S5.6 15.6 5.6 10.4a6.4 6.4 0 0 1 12.8 0c0 5.2-6.4 10.8-6.4 10.8z"/><circle cx="12" cy="10.4" r="2.3"/>',
+    "已叫到": '<circle cx="12" cy="12" r="9"/><path d="M7.9 12.4l2.8 2.8 5.4-5.8"/>',
+    "取消": '<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>',
+    "說明": '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.6a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.3 1-1.3 1.9"/>'
+            '<circle cx="12" cy="16.8" r=".6" fill="currentColor"/>',
+}
+CHIP, GAP, LABEL, HINT = 176, 40, 124, 58          # 圖示圓底的直徑、圖示和字的距離、兩種字的大小
+
+
+def tint(color, k=0.86):
+    """調淡：往白色靠 k。"""
+    return "#" + "".join(f"{round(int(color[i:i + 2], 16) * (1 - k) + 255 * k):02X}" for i in (1, 3, 5))
+
+
+def svg():
+    """選單的圖（SVG 字串）。一整塊白底的指示牌，格子之間只有細線；每格左邊是淡色圓底的圖示，右邊是按鈕的字和說明，
+    整組在格子裡置中（同一欄的圖示對齊）。主要的動作「訂閱」是一塊亮著的綠色牌子，像叫到號的燈。"""
+    areas = [a["bounds"] for a in menu()["areas"]]
+    wide = lambda i: max(max(len(t) * LABEL, len(h) * HINT) for t, h, _ in BUTTONS[i % COLS::COLS])      # 這一欄最寬的字
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" font-family="PingFang TC, Heiti TC, Noto Sans CJK TC, sans-serif">',
+           '<filter id="lit" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="8" stdDeviation="12" '
+           f'flood-color="{BUTTONS[0][2]}" flood-opacity=".38"/></filter>', f'<rect width="{W}" height="{H}" fill="#fff"/>']
+    out += [f'<path d="M{b["x"]} {b["y"] + 44}v{b["height"] - 88}" stroke="#E1E7ED" stroke-width="3"/>' for b in areas[2:] if b["x"]]                # 綠色牌子旁邊那兩段不畫
+    out += [f'<path d="M{b["x"] + 44} {b["y"]}h{b["width"] - 88}" stroke="#E1E7ED" stroke-width="3"/>' for b in areas[4:]]
+    for i, (b, (text, hint, color)) in enumerate(zip(areas, BUTTONS)):
+        x0, cy = b["x"] + (b["width"] - (CHIP + GAP + wide(i))) / 2, b["y"] + b["height"] / 2
+        ink, soft, disc, line = ("#fff", "#EAFBF1", "#fff", color) if i == 0 else ("#1c2530", "#5f6b76", tint(color), color)
+        if i == 0:
+            out.append(f'<rect x="{b["x"] + 26}" y="{b["y"] + 24}" width="{b["width"] - 52}" height="{b["height"] - 52}" rx="56" fill="{color}" filter="url(#lit)"/>')
+        out += [f'<circle cx="{x0 + CHIP / 2}" cy="{cy}" r="{CHIP / 2}" fill="{disc}"/>',
+                f'<g transform="translate({x0 + CHIP / 2 - 66} {cy - 66}) scale(5.5)" color="{line}" stroke="{line}" fill="none" stroke-width="2.1" '
+                f'stroke-linecap="round" stroke-linejoin="round">{ICONS[text]}</g>',
+                f'<text x="{x0 + CHIP + GAP}" y="{cy - 38}" font-size="{LABEL}" font-weight="600" fill="{ink}" dominant-baseline="central">{text}</text>',
+                f'<text x="{x0 + CHIP + GAP + 3}" y="{cy + 66}" font-size="{HINT}" fill="{soft}" dominant-baseline="central">{hint}</text>']
+    return "\n".join(out + ["</svg>"])
+
+
 def draw():
-    from PIL import Image, ImageDraw, ImageFont
-    font = next(p for p in ("/System/Library/Fonts/STHeiti Medium.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc",
-                            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc") if os.path.exists(p))
-    big, small = ImageFont.truetype(font, 150), ImageFont.truetype(font, 64)
-    img = Image.new("RGB", (W, H), "white")
-    d = ImageDraw.Draw(img)
-    for a, (text, hint, color) in zip(menu()["areas"], BUTTONS):
-        b = a["bounds"]
-        d.rectangle([b["x"] + 6, b["y"] + 6, b["x"] + b["width"] - 6, b["y"] + b["height"] - 6], fill=color)
-        cx = b["x"] + b["width"] / 2
-        d.text((cx, b["y"] + b["height"] * 0.42), text, font=big, fill="white", anchor="mm")
-        d.text((cx, b["y"] + b["height"] * 0.78), hint, font=small, fill="#E8EEF3", anchor="mm")
-    img.save(PNG, optimize=True)
+    import subprocess
+    subprocess.run(["rsvg-convert", "-w", str(W), "-h", str(H), "-o", PNG], input=svg().encode(), check=True)
     print(f"畫好了 {PNG}（{os.path.getsize(PNG) // 1024} KB，上限 1024 KB）")
 
 
@@ -104,6 +137,8 @@ def selftest():
     assert all(x["x"] + x["width"] <= W and x["y"] + x["height"] <= H for x in b)                 # 按鈕都在圖裡面、互不重疊
     assert len({(x["x"], x["y"]) for x in b}) == 6
     assert [a["action"]["text"] for a in m["areas"]] == ["訂閱", "查詢", "我到了", "已叫到", "取消", "說明"]
+    assert set(ICONS) == {t for t, _, _ in BUTTONS} and all(f">{t}</text>" in svg() and f">{h}</text>" in svg() for t, h, _ in BUTTONS)      # 每個按鈕都有圖示、字和說明
+    assert tint("#000000", 0.5) == "#808080"
     acts = [a["action"] for a in menu("1234-abcd")["areas"]]                                      # 有 LIFF_ID：只有「訂閱」改成開表單
     assert acts[0] == {"type": "uri", "label": "訂閱", "uri": "https://liff.line.me/1234-abcd"} and all(a["type"] == "message" for a in acts[1:])
     if os.path.exists(PNG):                                  # 圖的大小要和選單一樣，檔案不能超過 1 MB
