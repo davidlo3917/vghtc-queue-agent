@@ -29,7 +29,13 @@
      就在「那個時間 − 路程」通知。只看號碼、午別、路程；不照表定時間開診的診間和太後面的號碼不適用，等開始叫號再由模型判斷。
 7. 過了表定開診 NOTFOUND_MIN 分鐘還找不到這個診次：通知並結束。
 
-通知文字：只有還差 SHOW_GAP 號以上才講「最快約幾分鐘」，不到就講「隨時可能輪到」（DESIGN.md §6.2 的資訊取捨）。
+通知文字（DESIGN.md §6.2 的資訊取捨；2026-12-15 依使用者的回饋改寫）
+- 還差 SHOW_GAP 號以上才講分鐘數，不到就講「隨時可能輪到」。
+- 「最快 N 分鐘後就可能輪到」：N 是最早的可能，不是預測。原本寫「最快約 N 分鐘後輪到」，有人當成 N 分鐘後會輪到。
+- 後面接「預估 13:49～14:25 之間輪到」（window()）：前緣就是「最快還要多久」，後緣是模型的 P80。
+  先講現在出門，再講到場後可能還要等：出門看的還是前緣，不能讓人覺得可以晚一點走。
+- 燈號在 JUMP_MIN 分鐘內一輪跳了 JUMP 號以上（不在場的人被跳過）：開頭改成「燈號剛從 12 號跳到 27 號」，
+  不然幾分鐘前查詢還說很久，接著就收到出門通知，看起來像算錯。
 
 replay 的假設
 - 每個假使用者從當天第一輪就訂閱；收到出門通知立刻出門，路程剛好是填的分鐘數，到了就按「我到了」。
@@ -61,7 +67,10 @@ GONE_MIN = 3           # 診次多久沒出現在官網算結束（收集器每�
 COOLDOWN = 10          # 同一種事件通知的間隔（分鐘）
 MAX_EVENTS = 2         # 每個訂閱最多幾則事件通知（LINE 免費方案每月 200 則推播）
 DRIFT = 0.5            # 今天的速度和這位醫師平常差多少算異常
-SHOW_GAP = 8           # 還差幾號以上才講「最快約幾分鐘」
+SHOW_GAP = es.SHOW_GAP # 還差幾號以上才講分鐘數
+JUMP = 5               # 燈號一輪跳幾號以上算跳號。ponytail: 憑常識訂的。12/7–12/11 燈號每變一次有 18% 跳 5 號以上（10 號以上 4%），
+                       # 所以出門通知常會帶這一句（11/25 重播印出來的 6 則裡有 4 則）；嫌多就調高
+JUMP_MIN = 5           # 跳號之後幾分鐘內發的出門通知要講
 NOTFOUND_MIN = 60      # 過了表定開診多久還找不到診次就放棄
 SUPPORTED = tuple(rq.DEADLINE_DEFAULT)      # 支援的午別：A、P
 
@@ -70,10 +79,17 @@ def hhmm(m):
     return f"{int(m) // 60:02d}:{int(m) % 60:02d}"
 
 
+def window(at, L, late):
+    """預估幾點到幾點輪到，例如「13:49～14:25」。前緣 = 現在 + 最快還要多久（講到分鐘，出門和回診間都看它）；
+    後緣 = 現在 + late（estimate.late），往後取到 5 分鐘。"""
+    m = at.hour * 60 + at.minute
+    return f"{hhmm(m + L)}～{hhmm(-(-(m + late) // 5) * 5)}"
+
+
 # ---------- 規則 ----------
 
 def tick(sub, st, v, now):
-    """一個訂閱的一輪。sub 要有 n、travel、time_flag；v 是 observe() 的結果再加上 fresh、L、k、pre
+    """一個訂閱的一輪。sub 要有 n、travel、time_flag；v 是 observe() 的結果再加上 fresh、L、late、k、pre
     （pre = preopen.arrive()：還沒開始叫號時最早該在表定開診後幾分鐘到場，不適用是 None）。"""
     st, out = dict(st), []
     n, T, mins = sub["n"], sub["travel"], now.hour * 60 + now.minute
@@ -108,6 +124,11 @@ def tick(sub, st, v, now):
             st["left"] = True
             say("leave", early_text)
         return st, out, False
+    seen = st.get("seen")                                # 上一輪的燈號和時間。隔太久（資料延遲、服務重開）不算跳號
+    if seen and v["cur"] - seen[0] >= JUMP and (now - datetime.fromisoformat(seen[1])).total_seconds() <= 150:
+        st["jump"] = [seen[0], now.isoformat()]
+    if v["called"]:                                      # 開始叫號之後才記：第一次叫號從 0 到 6 號不是跳號
+        st["seen"] = [v["cur"], now.isoformat()]
     if v["cur"] >= n and not st.get("passed"):           # 2
         st["passed"] = True
         if st.get("arrived"):
@@ -149,8 +170,12 @@ def tick(sub, st, v, now):
         st["left"] = True
         k, tail = n - v["cur"], f"診間公告請在 {hhmm(dl)} 前報到。" if dl is not None else ""
         if why == "L":
-            soon = f"最快約 {v['L']:.0f} 分鐘後輪到" if k >= SHOW_GAP else "隨時可能輪到"
-            say("leave", f"該出門了。目前叫到 {v['cur']} 號，你是 {n} 號（還差 {k} 號），{soon}，路程 {T} 分鐘。{tail}")
+            j = st.get("jump")
+            jumped = j and (now - datetime.fromisoformat(j[1])).total_seconds() <= JUMP_MIN * 60
+            head = f"燈號剛從 {j[0]} 號跳到 {v['cur']} 號" if jumped else f"目前叫到 {v['cur']} 號"
+            soon = (f"最快 {max(v['L'], 1):.0f} 分鐘後就可能輪到，路程 {T} 分鐘，請現在出門。"
+                    f"預估 {window(now, v['L'], v['late'])} 之間輪到，到場後可能還要等。" if k >= SHOW_GAP else f"隨時可能輪到，路程 {T} 分鐘。")
+            say("leave", f"該出門了。{head}，你是 {n} 號（還差 {k} 號），{soon}{tail}")
         elif why == "dl":
             say("leave", f"該出門了。{tail}路程 {T} 分鐘，現在出發才來得及。目前叫到 {v['cur']} 號，你是 {n} 號。")
         else:
@@ -177,7 +202,7 @@ def round_(B, ctx, subs, get_session, now, fresh=True):
     回傳 [(sub, 新狀態, 通知, 結束了沒)]。"""
     views, ask = [], []
     for sub in subs:
-        v = {"fresh": fresh, "cur": None, "L": None, "k": None, "pre": po.arrive(sub)}
+        v = {"fresh": fresh, "cur": None, "L": None, "late": None, "k": None, "pre": po.arrive(sub)}
         s = get_session(sub) if fresh else None
         if s is not None:
             v.update(observe(ctx, s, now))
@@ -190,6 +215,7 @@ def round_(B, ctx, subs, get_session, now, fresh=True):
         C = es.cols(B, [f for _, f in ask])                  # 整輪只問模型一次
         for j, (i, _) in enumerate(ask):
             views[i]["L"] = float(ad.at(C[j:j + 1], es.kappa_of(B, subs[i]["mode"], subs[i]["travel"]))[0])
+            views[i]["late"] = float(es.late(C[j:j + 1])[0])
     return [(sub, *tick(sub, sub["state"], v, now)) for sub, v in zip(subs, views)]
 
 
@@ -266,17 +292,27 @@ def selftest():
     at = lambda h, m: datetime(2026, 11, 25, h, m)
     sub = {"n": 30, "travel": 30, "time_flag": "A"}
     base = {"fresh": True, "cur": 10, "wait": 5, "doctor": "甲", "called": True, "dl": None, "today": None, "usual": None, "drift": None,
-            "gone": False, "L": None, "k": None, "pre": None}
+            "gone": False, "L": None, "late": 60.0, "k": None, "pre": None}
     V = lambda **kw: dict(base, **kw)
     kinds = lambda r: [k for k, _ in r[1]]
 
     # 出門只通知一次；不到 8 號不講分鐘數
     r = tick(sub, {}, V(L=40.0), at(9, 0))
     assert kinds(r) == [] and not r[2]
-    r = tick(sub, r[0], V(L=25.0), at(9, 10))
-    assert kinds(r) == ["leave"] and "還差 20 號" in r[1][0][1] and "最快約 25 分鐘" in r[1][0][1] and r[0]["left"]
+    r = tick(sub, r[0], V(L=25.9, late=61.0), at(9, 10))
+    assert kinds(r) == ["leave"] and r[0]["left"] and r[1][0][1] == ("該出門了。目前叫到 10 號，你是 30 號（還差 20 號），最快 26 分鐘後就可能輪到，"
+                                                                 "路程 30 分鐘，請現在出門。預估 09:35～10:15 之間輪到，到場後可能還要等。")
     assert kinds(tick(sub, r[0], V(L=20.0), at(9, 11))) == []
-    assert "隨時可能輪到" in tick(sub, {}, V(cur=25, L=5.0), at(9, 0))[1][0][1]
+    t = tick(sub, {}, V(cur=25, L=5.0), at(9, 0))[1][0][1]
+    assert "隨時可能輪到，路程 30 分鐘。" in t and "預估" not in t
+    assert window(at(13, 47), 2.9, 30.0) == "13:49～14:20" and window(at(9, 0), 0.4, 60.0) == "09:00～10:00"      # 前緣捨到分鐘，後緣進到 5 分鐘
+    # 跳號：一輪跳 5 號以上，5 分鐘內的出門通知開頭講；隔太久才看到的（資料延遲）不算；慢慢走的不算
+    r2 = tick(sub, tick(sub, {}, V(cur=2, L=90.0), at(9, 0))[0], V(cur=12, L=40.0), at(9, 1))
+    assert r2[0]["jump"][0] == 2 and "燈號剛從 2 號跳到 14 號，你是 30 號（還差 16 號），最快 20 分鐘" in tick(sub, r2[0], V(cur=14, L=20.0), at(9, 4))[1][0][1]
+    assert "目前叫到 14 號" in tick(sub, r2[0], V(cur=14, L=20.0), at(9, 7))[1][0][1]
+    assert "jump" not in tick(sub, tick(sub, {}, V(cur=2), at(9, 0))[0], V(cur=12), at(9, 10))[0]
+    assert "jump" not in tick(sub, tick(sub, {}, V(cur=2), at(9, 0))[0], V(cur=6), at(9, 1))[0]
+    assert "jump" not in tick(sub, tick(sub, {}, V(cur=0, called=False), at(8, 59))[0], V(cur=6), at(9, 0))[0]      # 第一次叫號
     # 通知過出門、沒按「我到了」，燈號到了：兩種情況都講，結束
     r2 = tick(sub, r[0], V(cur=30), at(9, 40))
     assert kinds(r2) == ["called"] and "還沒到的話" in r2[1][0][1] and "目前" not in r2[1][0][1] and r2[2]

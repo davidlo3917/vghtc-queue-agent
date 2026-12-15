@@ -21,12 +21,15 @@
   model.leak_check 和 advice.py 用的是同一招，特徵保證一樣。
 - 算不出來的情況不回傳：還沒有第一次叫號、燈號已經到或超過那個號碼、號碼比目前的最末號大。
 
-check 核對三件事
+check 核對四件事
 1. load_session 從資料庫讀出來的診次，和 first_look.load 的一樣。
 2. 即時算的特徵（紀錄切到發問當下、醫師歷史只用當天以前）和事後算的完全相同。抽樣，至少 300 題。
 3. 照 advice.py 第 3 節的定義重播出門規則（只有「最快還要多久 ≤ 路程」，不套最晚報到時間），印出過號率和空等中位。
    用 11/16 的資料庫訓練、11/26 的資料庫核對時，應該接近確認的結果：少等 7.9–9.1%／20–51 分，不過號 3.5–5.1%／25–65 分。
    使用者每 STEP_CHECK 個號碼取一個（advice.py 是每 3 個），所以有抽樣誤差。
+4. 查詢和出門通知講的「預估幾點到幾點輪到」（monitor.window）：實際輪到的時間比範圍早、在裡面、比範圍晚各占多少，範圍多寬。
+   11/17–12/11（2026-12-15 量）：後緣用 P80 時 71–78% 在裡面、21% 比範圍晚，出門通知那一刻的寬度中位 48–98 分鐘；
+   用 P90 是 81–87%、11%，寬 20–25 分鐘。目前用 P80（LATE）。
 
 假設與限制
 - 只處理週間上午、下午診（baseline.GROUPS_USED）。週六和夜診沒有訓練資料也沒有驗證。
@@ -64,6 +67,8 @@ NOHIST = [0.0] + [md.NAN] * (len(md.HIST) - 1)       # 沒有歷史的醫師：m
 FAR = timedelta(hours=9)                    # 假紀錄放在多久以後
 STEP_CHECK = 30                             # check 重播時每幾個號碼取一個當使用者（要是 advice.STEP 的倍數）
 PARITY = 300                                # check 至少核對幾題的特徵
+SHOW_GAP = 8                                # 還差幾號以上才講分鐘數和「預估幾點到幾點輪到」（DESIGN.md §6.2），不到就講「隨時可能輪到」
+LATE = 80                                   # 「預估幾點到幾點輪到」的後緣用哪個分位數；前緣就是「最快還要多久」。check 第 4 節量實際落在裡面的比例
 
 
 # ---------- 凍結的設定 ----------
@@ -106,6 +111,11 @@ def cols(B, F):
     far = F[:, IK] > bl.HORIZONS[-1]                                         # 超過 50 號：退回基準線
     g[far] = F[far, IB][:, None] * B["mult"][-1]                             # 這些題目一定歸在最遠那一組
     return ad.knob_cols(g)
+
+
+def late(C):
+    """「預估幾點到幾點輪到」的後緣：每一列幾分鐘。"""
+    return C[:, len(ad.SHRINK) + ad.QS.index(LATE)]
 
 
 def train(db, out):
@@ -267,11 +277,12 @@ def live_features(B, ctx, s, now, ns):
 
 
 def earliest(B, ctx, s, now, n, mode, travel):
-    """(最快還要幾分鐘, 還差幾號)；算不出來回 None（原因見 live_features）。"""
+    """(最快還要幾分鐘, 還差幾號, 多半在幾分鐘內輪到)；算不出來回 None（原因見 live_features）。"""
     got = live_features(B, ctx, s, now, [n]).get(n)
     if not got:
         return None
-    return float(ad.at(cols(B, [got[0]]), kappa_of(B, mode, travel))[0]), got[1]
+    C = cols(B, [got[0]])
+    return float(ad.at(C, kappa_of(B, mode, travel))[0]), got[1], float(late(C)[0])
 
 
 # ---------- 核對 ----------
@@ -305,7 +316,7 @@ def check(db, path):
     tick(f"1. load_session 和 first_look.load 一致（{len(test)} 個診次）")
 
     # 2、3. 逐分鐘重播：特徵走即時那條路，模型一天算一次
-    rng, n_par, C, minute, actual, start, a0 = random.Random(0), 0, [], [], [], [], []
+    rng, n_par, C, minute, actual, start, a0, gap, clock = random.Random(0), 0, [], [], [], [], [], [], []
     for d in days:
         ctx, F = day_context(sessions, d), []
         rate = lambda sec, doc: ctx["pace"].get((sec, doc), B["sec_rate"].get(sec, B["g"]))
@@ -338,6 +349,8 @@ def check(db, path):
                     minute += [r[0] for r in rows]
                     actual += [r[1] for r in rows]
                     F += [r[2] for r in rows]
+                    gap += [r[2][IK] for r in rows]
+                    clock += [t0.hour * 60 + t0.minute + r[0] for r in rows]
         C.append(cols(B, F))
         tick(f"{d} 重播完成：累計 {len(a0)} 人、{len(minute)} 列")
     assert n_par >= PARITY, f"特徵只核對了 {n_par} 題，不到 {PARITY} 題"
@@ -355,6 +368,26 @@ def check(db, path):
             row.append(f"{100 * late[ok].mean():.1f}%／{np.median(wait[ok & ~late]):.0f} 分（{int(ok.sum())} 人）")
         body.append(row)
     fl.table(["模式"] + [f"路程 {T} 分" for T in ad.TRAVEL], body)
+
+    # 4. 查詢和出門通知講的「預估幾點到幾點輪到」：前緣是這個模式、這個路程的「最快還要多久」（講到分鐘，無條件捨去），
+    #    後緣是 P80 或 P90（時刻往後取到 5 分鐘）。題目同第 3 節（每人每分鐘一題，等得久的人題數多），只算還差 SHOW_GAP 號以上的
+    k, act, clock = np.array(gap), R["actual"], np.array(clock)
+    for name, at_leave in (("每一分鐘（查詢看到的）", False), ("出門通知發出去的那一刻", True)):
+        body = []
+        for mode in MODES:
+            for q in (80, 90):
+                row = [f"{mode}，後緣 P{q}"]
+                for T in ad.TRAVEL:
+                    L, m = ad.at(C, kappa_of(B, mode, T)), k >= SHOW_GAP
+                    if at_leave:
+                        first = ad.outcome(L, T, R)[2]
+                        m = m & np.isin(np.arange(len(k)), first)
+                    lo = np.floor(L[m])
+                    hi = np.ceil((clock[m] + C[m, len(ad.SHRINK) + ad.QS.index(q)]) / 5) * 5 - clock[m]
+                    row.append(f"{100 * (act[m] < lo).mean():.0f}／{100 * ((act[m] >= lo) & (act[m] <= hi)).mean():.0f}／{100 * (act[m] > hi).mean():.0f}%，{np.median(hi - lo):.0f} 分")
+                body.append(row)
+        print(f"\n4. 預估範圍，{name}：實際比範圍早／在範圍裡／比範圍晚，範圍寬度的中位")
+        fl.table(["模式"] + [f"路程 {T} 分" for T in ad.TRAVEL], body)
     assert context_of(db, days[-1]) == day_context(sessions, days[-1]), "一個一個讀的醫師歷史和整個讀進來的不一樣"
     print(f"  上線時讀醫師歷史的方式（context_of）和整個讀進來的結果相同（{days[-1]}）。")
     print("  確認時（advice.py --frozen，11/17–11/26，每 3 個號碼取一個）：")
