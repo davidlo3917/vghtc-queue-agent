@@ -442,7 +442,9 @@ class Bot:
         這是使用者送來的文字，每一項都重新檢查；診次要在現在的清單裡，號碼的檢查和對話共用。"""
         bad = ["表單的內容看不懂。請重新開啟表單再送一次，或輸入「訂閱」用對話的方式。"], MENU
         lines = [x for x in lines if x]
-        m = re.fullmatch(r"(.+?)\((.*)\)第 ?(\S+?) ?診", lines[2]) if len(lines) == 6 else None      # 全形括號已經被 norm 轉成半形
+        # 全形括號已經被 norm 轉成半形。先擋長度：這個樣式遇到很長的「()第()第…」會算到幾十秒，整個 Bot 跟著停住
+        # （資料裡這一行最長 25 個字）
+        m = re.fullmatch(r"(.+?)\((.*)\)第 ?(\S+?) ?診", lines[2]) if len(lines) == 6 and len(lines[2]) <= 80 else None
         if not m:
             return bad
         got, n, travel, mode = choose({k: (k, v) for k, v in whens(wall).items()}, lines[1]), number(lines[3], MAX_N), number(lines[4], MAX_TRAVEL), lines[5]
@@ -810,6 +812,7 @@ def selftest():
     assert "已訂閱：11/23（一）上午 第 301 診 12 號（胃腸肝膽科 陳大文醫師），路程 20 分鐘，不過號" in texts[0] and "過去的門診推測" in texts[0]
     assert subs("U5")[0]["state"]["doctor"] == "陳大文" and st.mode_of(bot.db, "U5") == "不過號" and "U5" not in bot.talk
     assert "看不懂" in say("表單訂閱\n今天上午\n陳大文", at(7, 30), "U5")[0][0]
+    assert "看不懂" in say(sent.replace("陳大文", "陳" * 100), at(7, 30), "U5")[0][0]      # 太長的一行不進樣式比對（沒擋的話會回「不在清單裡」）
     assert "看不懂" in say(sent.replace("12 號", "0 號"), at(7, 30), "U5")[0][0] and "看不懂" in say(sent.replace("不過號", "隨便"), at(7, 30), "U5")[0][0]
     assert "不在清單裡" in say(sent.replace("301", "999"), at(7, 30), "U5")[0][0] and len(subs("U5")) == 1
     say("取消", at(7, 30), "U5")
