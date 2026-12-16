@@ -209,7 +209,8 @@ def away(v):
         if v["k"] >= mo.SHOW_GAP and v["eta"] is None:
             return None
         if v["k"] < mo.SHOW_GAP or v["eta"] < AWAY_MIN:       # 不說「快輪到了」：這個數字是最早的可能，實際常常晚很多
-            return "隨時可能輪到，請留在診間附近。"
+            shown = v["k"] < mo.SHOW_GAP and v["eta"] is not None      # 這時上面那一行已經寫「隨時可能輪到」，不重複
+            return "請留在診間附近。" if shown else "隨時可能輪到，請留在診間附近。"
         return f"要離開一下的話，請在 {at + timedelta(minutes=int(v['eta'])):%H:%M} 前回到診間。"
     if v["phase"] in ("future", "nodata", "preopen"):
         when = v["pre"]                                      # 從 0 點起算的分鐘；開診前的規則不適用是 None
@@ -551,7 +552,8 @@ class Bot:
             sub = dict(sub, state=dict(sub["state"], arrived=True))      # 下面的進度要用按了之後的狀態（不然還在講幾點該出門）
             st.save(self.db, sub["id"], sub["state"], [], iso(wall))
             v = self.view(sub, wall)
-            return [f"收到，不會再提醒你出門。還差 {mo.NEAR} 號和燈號到 {sub['n']} 號的時候會通知你；看完診請按「已叫到」。", rich(self.status(sub, wall, v), card(v))], ["查詢", "已叫到"]
+            near = "" if v["k"] is not None and v["k"] <= mo.NEAR else f"還差 {mo.NEAR} 號和"      # 已經在 NEAR 號以內就不會有「快輪到了」，不要說會通知
+            return [f"收到，不會再提醒你出門。{near}燈號到 {sub['n']} 號的時候會通知你；看完診請按「已叫到」。", rich(self.status(sub, wall, v), card(v))], ["查詢", "已叫到"]
         st.save(self.db, sub["id"], sub["state"], [], iso(wall), done=True)
         return [f"謝謝回報，{label(sub)} 的提醒結束了。"], MENU
 
@@ -1011,7 +1013,8 @@ def selftest():
     # 還可以離開多久：人在現場講最晚幾點回來（不到 SHOW_GAP 號就請他留著）；還沒出門講預計幾點該出門；已經在路上不講
     assert away(wait) == "預計 09:22 左右該出門，會依實際進度調整，時間到會通知你。" and "預計 09:22" in flat           # 9:00 + 42 − 路程 20
     assert away(dict(wait, sub=dict(wait["sub"], state={"left": True, "arrived": True}))) == "要離開一下的話，請在 09:42 前回到診間。"
-    assert away(V("waiting", {"left": True, "arrived": True}, cur=36, k=4, eta=3, at=wait["at"])) == "隨時可能輪到，請留在診間附近。"
+    assert away(V("waiting", {"left": True, "arrived": True}, cur=36, k=4, eta=3, at=wait["at"])) == "請留在診間附近。"
+    assert away(V("waiting", {"left": True, "arrived": True}, cur=36, k=4, at=wait["at"])) == "隨時可能輪到，請留在診間附近。"      # 沒有估計時上面沒有那一行
     assert away(V("waiting", {"left": True, "arrived": True}, cur=32, k=8, eta=2.9, at=wait["at"])) == "隨時可能輪到，請留在診間附近。"      # 還差 8 號但最快只要 3 分鐘
     assert away(V("waiting", {"left": True}, cur=30, k=10, eta=20, at=wait["at"])) is None and away(dict(wait, stale=wait["at"])) is None
     assert "預計 09:10 左右該出門" in away(dict(wait, dl=9 * 60 + 30))                # 公告 09:30 前報到、路程 20 分：不能講比 09:10 晚
@@ -1141,6 +1144,12 @@ def selftest():
     assert "還差 5 號。\n隨時可能輪到。" in got and got.flex["type"] == "bubble" and "還差 5 號" in json.dumps(got.flex, ensure_ascii=False)       # 文字和卡片是同一份數字
     late = say("查詢", at(8, 37), "U2")[0][0]                                  # 資料停在 08:30：不估，只講資料可能不是最新的
     assert "隨時可能輪到" not in late and "資料停在 08:30" in late
+    view, bot.view = bot.view, lambda sub, wall: V("waiting", {"left": True, "arrived": True}, cur=40 - gap, k=gap, eta=3.0, late=9.0, at=wait["at"])
+    sid = subs("U2")[0]
+    for gap, want in ((1, False), (mo.NEAR, False), (mo.NEAR + 1, True)):      # 已經在 5 號以內按「我到了」：不說還差 5 號會通知
+        assert ("還差 5 號和" in bot.act("U2", "我到了", sid, at(8, 37))[0][0]) is want
+    st.save(bot.db, sid["id"], sid["state"], [], iso(at(8, 37)))
+    bot.view = view
     es.earliest = keep
     # 即時叫號頁的燈號：鍵和表單的清單對得起來，一分鐘只算一次；資料停住會標出來
     b = json.loads(bot.board(at(8, 31)))
