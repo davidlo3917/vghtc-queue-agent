@@ -17,7 +17,8 @@
    - 已經通知過出門但沒按「我到了」→ 不知道人到了沒，兩種情況都講，結束。
    - 還沒通知過（燈號一口氣跳過去）→ 通知過號和重新報到的規則；繼續看到診次結束。
 3. 診次從官網消失（超過 GONE_MIN 分鐘沒再出現）：結束。號碼沒走到的話通知一聲。
-4. 人已經在現場：不再通知，等第 2 點。
+4. 人已經在現場（按過「我到了」）：不再催出門。燈號走進還差 NEAR 號以內的那一輪通知一次「快輪到了」，
+   給在附近走動的人回診間（2026-12-16 加）；按「我到了」的時候已經在 NEAR 號以內就不發，他剛看過進度。然後等第 2 點。
 5. 事件（每個訂閱最多 MAX_EVENTS 則）：醫師換人（COOLDOWN 分鐘內不重複）；今天比這位醫師平常快或慢超過 DRIFT、
    過了最晚報到時間（沒公告是 12:00／17:00）而且現場沒人在等，這兩種各只講一次。
    公告的最晚報到時間不另外推播：出門通知裡會帶，而且時間到了規則本身就會叫人出門（Algorithm 1 原本列為事件；
@@ -68,6 +69,7 @@ COOLDOWN = 10          # 同一種事件通知的間隔（分鐘）
 MAX_EVENTS = 2         # 每個訂閱最多幾則事件通知（LINE 免費方案每月 200 則推播）
 DRIFT = 0.5            # 今天的速度和這位醫師平常差多少算異常
 SHOW_GAP = es.SHOW_GAP # 還差幾號以上才講分鐘數
+NEAR = 5               # 人在現場，還差幾號以內通知「快輪到了」。5 號以內最快 1–3 分鐘就輪到（DESIGN.md §6.2），再小會被跳號蓋過
 JUMP = 5               # 燈號一輪跳幾號以上算跳號。ponytail: 憑常識訂的。12/7–12/11 燈號每變一次有 18% 跳 5 號以上（10 號以上 4%），
                        # 所以出門通知常會帶這一句（11/25 重播印出來的 6 則裡有 4 則）；嫌多就調高
 JUMP_MIN = 5           # 跳號之後幾分鐘內發的出門通知要講
@@ -96,6 +98,8 @@ def tick(sub, st, v, now):
     last = dict(st.get("last", {}))
 
     def say(kind, text):
+        if kind == "leave":                              # 按了才收得到「快輪到了」（規則 4），也才知道人幾點到
+            text += "到診間門口請按「我到了」。"
         out.append((kind, text))
         last[kind] = now.isoformat()
         st["last"] = last
@@ -145,6 +149,9 @@ def tick(sub, st, v, now):
             say("ended", f"這個診次已經結束，燈號沒有走到 {n} 號，請洽診間。")
         return st, out, True
     if st.get("arrived"):                                # 4
+        k = n - v["cur"]
+        if seen and n - seen[0] > NEAR >= k > 0:         # 這一輪才走進 NEAR 號以內
+            say("near", f"快輪到了。目前叫到 {v['cur']} 號，你是 {n} 號（還差 {k} 號），請回到診間門口。")
         return st, out, False
 
     dl = v["dl"]                                         # 公告寫的最晚報到時間（從 0 點起算的分鐘），沒寫是 None
@@ -275,11 +282,13 @@ def replay(db, bundle, date, per_mode=150, show=4):
         part = lambda xs: f"{100 * sum(map(late, xs)) / len(xs):.1f}%／{st_.median(wait(xs)):.0f} 分（{len(xs)} 人）" if wait(xs) else f"（{len(xs)} 人）"
         kinds = Counter(k for x in mine for _, k, _ in x["log"])
         pre = sum(any("還沒開始叫號" in t for _, _, t in x["log"]) for x in mine)
+        near = sorted(md.minutes(x["turn"], t) for x in mine for t, k, _ in x["log"] if k == "near")      # 「快輪到了」之後幾分鐘輪到
         body.append([mode, part([x for x in mine if x["after"]]), part([x for x in mine if not x["after"]]),
                      f"{np.mean([len(x['log']) for x in mine]):.2f}", max(len(x["log"]) for x in mine), pre,
+                     f"{near[len(near) // 10]:.0f}／{st_.median(near):.0f}／{near[-len(near) // 10]:.0f} 分（{len(near)} 則）" if near else "",
                      "、".join(f"{k} {c}" for k, c in kinds.most_common())])
     print("過號率／空等中位：分成「開診後才需要出門」（第一次叫號到輪到 ≥ 路程，advice.py 評的那群人）和「開診前就得出門」")
-    fl.table(["模式", "開診後才需要出門", "開診前就得出門", "每個訂閱幾則通知", "最多", "靠開診前那條規則出門", "各種通知的則數"], body)
+    fl.table(["模式", "開診後才需要出門", "開診前就得出門", "每個訂閱幾則通知", "最多", "靠開診前那條規則出門", "快輪到了之後多久輪到（P10／中位／P90）", "各種通知的則數"], body)
     print(f"  沒結束的訂閱：{sum(not x['done'] for x in subs)}。總時間 {(time.time() - T0) / 60:.1f} 分鐘")
 
 
@@ -301,7 +310,7 @@ def selftest():
     assert kinds(r) == [] and not r[2]
     r = tick(sub, r[0], V(L=25.9, late=61.0), at(9, 10))
     assert kinds(r) == ["leave"] and r[0]["left"] and r[1][0][1] == ("該出門了。目前叫到 10 號，你是 30 號（還差 20 號），最快 26 分鐘後就可能輪到，"
-                                                                 "路程 30 分鐘，請現在出門。預估 09:35～10:15 之間輪到，到場後可能還要等。")
+                                                                 "路程 30 分鐘，請現在出門。預估 09:35～10:15 之間輪到，到場後可能還要等。到診間門口請按「我到了」。")
     assert kinds(tick(sub, r[0], V(L=20.0), at(9, 11))) == []
     t = tick(sub, {}, V(cur=25, L=5.0), at(9, 0))[1][0][1]
     assert "隨時可能輪到，路程 30 分鐘。" in t and "預估" not in t
@@ -322,6 +331,15 @@ def selftest():
     assert kinds(r2) == [] and not r2[2]
     r2 = tick(sub, r2[0], V(cur=31), at(9, 30))
     assert kinds(r2) == ["called"] and "請進診間" in r2[1][0][1] and "還沒到" not in r2[1][0][1] and r2[2]
+    # 人在現場：燈號走進還差 5 號以內的那一輪通知一次；到的時候已經在 5 號以內不發；沒按「我到了」的不發
+    r2 = tick(sub, {"arrived": True}, V(cur=24), at(9, 0))
+    assert kinds(r2) == []
+    r2 = tick(sub, r2[0], V(cur=26), at(9, 3))
+    assert r2[1] == [("near", "快輪到了。目前叫到 26 號，你是 30 號（還差 4 號），請回到診間門口。")] and not r2[2]
+    assert kinds(tick(sub, r2[0], V(cur=27), at(9, 5))) == []
+    assert kinds(tick(sub, tick(sub, {"arrived": True}, V(cur=26), at(9, 0))[0], V(cur=27), at(9, 3))) == []
+    assert kinds(tick(sub, tick(sub, {"left": True}, V(cur=24), at(9, 0))[0], V(cur=26), at(9, 3))) == []
+    assert kinds(tick(sub, tick(sub, {"arrived": True}, V(cur=24), at(9, 0))[0], V(cur=30), at(9, 3))) == ["called"]      # 直接跳到：只講叫到
     # 還沒通知就被跳過：通知過號，繼續看；診次結束時不再多講
     r2 = tick(sub, {}, V(cur=35, L=None), at(9, 0))
     assert kinds(r2) == ["passed"] and "兩個順號" in r2[1][0][1] and not r2[2] and r2[0]["left"]

@@ -105,7 +105,7 @@ BLUE, GREEN, AMBER, RED, SLATE, INK, SOFT, LINE_GREEN = "#2F5D8A", "#0B8A43", "#
 HELP_INTRO = "看診當天，依診間的叫號進度估計你的號碼什麼時候輪到，該出門的時候用 LINE 通知你。"
 HELP_STEPS = (("訂閱", "選看診的時段和醫師，填看診號，還有從出門到診間門口要幾分鐘。今天和下一個看診日都可以訂。", LINE_GREEN),
               ("等通知", "收到「該出門了」再出發。想知道進度隨時按「查詢」，不限次數。", BLUE),
-              ("我到了", "到診間門口按一下，就不會再催你出門；燈號到你的號碼時會再通知。", AMBER),
+              ("我到了", f"到診間門口按一下，就不會再催你出門；還差 {mo.NEAR} 號和燈號到你的號碼時會再通知。", AMBER),
               ("已叫到", "看完診按一下，提醒就結束。", GREEN))
 HELP_NOTES = (REQUEUE,
               "只支援週一到週五的上午、下午診。",
@@ -179,7 +179,7 @@ def mode_boxes():
 
 
 # 每一種通知的卡片：(標題, 顏色, 按鈕)。內文就是 monitor.tick 寫的那一句，一個字都不改
-KINDS = {"leave": ("該出門了", AMBER, ("我到了", "查詢")), "called": ("叫到你的號碼了", GREEN, ("已叫到",)), "passed": ("已經過號", RED, ("我到了", "查詢")),
+KINDS = {"leave": ("該出門了", AMBER, ("我到了", "查詢")), "near": ("快輪到了", AMBER, ("查詢",)), "called": ("叫到你的號碼了", GREEN, ("已叫到",)), "passed": ("已經過號", RED, ("我到了", "查詢")),
          "ended": ("提醒結束", SLATE, ("訂閱",)), "stale": ("資料延遲中", SLATE, ("查詢",)), "doctor": ("看診醫師換人", BLUE, ("查詢",)),
          "drift": ("看診速度和平常不一樣", BLUE, ("查詢",)), "closing": ("診間快結束了", RED, ("我到了", "查詢"))}
 
@@ -551,7 +551,7 @@ class Bot:
             sub = dict(sub, state=dict(sub["state"], arrived=True))      # 下面的進度要用按了之後的狀態（不然還在講幾點該出門）
             st.save(self.db, sub["id"], sub["state"], [], iso(wall))
             v = self.view(sub, wall)
-            return [f"收到，不會再提醒你出門。燈號到 {sub['n']} 號時會通知你；看完診請按「已叫到」。", rich(self.status(sub, wall, v), card(v))], ["查詢", "已叫到"]
+            return [f"收到，不會再提醒你出門。還差 {mo.NEAR} 號和燈號到 {sub['n']} 號的時候會通知你；看完診請按「已叫到」。", rich(self.status(sub, wall, v), card(v))], ["查詢", "已叫到"]
         st.save(self.db, sub["id"], sub["state"], [], iso(wall), done=True)
         return [f"謝謝回報，{label(sub)} 的提醒結束了。"], MENU
 
@@ -1021,7 +1021,7 @@ def selftest():
     nc = note_card("leave", wait["sub"], "心臟內科 王小明醫師", "該出門了。目前叫到 58 號，你是 62 號。")
     assert [x["text"] for x in nc["header"]["contents"]] == ["該出門了", "心臟內科 王小明醫師", "11/23（一）上午 第 127 診 40 號"] and nc["header"]["backgroundColor"] == AMBER
     assert nc["body"]["contents"][0]["text"] == "目前叫到 58 號，你是 62 號。" and [b["action"]["text"] for b in nc["footer"]["contents"]] == ["我到了", "查詢"]
-    assert set(KINDS) == {"leave", "called", "passed", "ended", "stale", "doctor", "drift", "closing"} and WELCOME.flex and ASK_MODE.flex and "少等：" in ASK_MODE
+    assert set(KINDS) == {"leave", "near", "called", "passed", "ended", "stale", "doctor", "drift", "closing"} and WELCOME.flex and ASK_MODE.flex and "少等：" in ASK_MODE
     # 「訂閱」：有表單時，快速回覆和卡片的按鈕都開表單（跟選單一樣）；其他按鈕照舊送文字；沒有表單就送文字
     global LIFF_ID
     assert messages(["a"], ["訂閱", "查詢"])[0]["quickReply"]["items"][0]["action"] == {"type": "message", "label": "訂閱", "text": "訂閱"}

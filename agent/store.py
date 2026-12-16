@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     id     INTEGER PRIMARY KEY,
     sub_id INTEGER NOT NULL,
     ts     TEXT NOT NULL,
-    kind   TEXT NOT NULL,                -- leave／passed／called／ended／stale／doctor／deadline／drift／closing
+    kind   TEXT NOT NULL,                -- leave／near／passed／called／ended／stale／doctor／deadline／drift／closing
     text   TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS feedback (
