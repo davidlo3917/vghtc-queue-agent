@@ -16,7 +16,8 @@
   同一個診次再訂一次 = 改號碼或路程，會取代原本那一筆。
 - 表單（LIFF，agent/liff.html）：Rich Menu 的「訂閱」、卡片上的「訂閱」按鈕、快速回覆的「訂閱」都開同一頁表單（action()），日期、科別、醫師、號碼、路程、提醒方式一個畫面填完。
   送出時表單用 liff.sendMessages 以使用者的身分在聊天室送一行「訂閱 今天下午 吳尚儒 2327診 5號 路程30分 不過號」，Bot 當成一般訊息收下來處理
-  （Bot.form），所以不用另外驗證身分，檢查和對話的訂閱共用。表單要的清單由 GET /liff/options 提供（Bot.options），
+  （Bot.form），所以不用另外驗證身分，檢查和對話的訂閱共用。同一頁加 ?board=1 是「查即時叫號」：不用訂閱，選醫師看那個診間現在叫到幾號
+  （GET /liff/board，Bot.board），每分鐘自己更新；沒有訂閱時按「查詢」會給這一頁的按鈕。只回官網本來就公開的燈號，所以不驗證身分。表單要的清單由 GET /liff/options 提供（Bot.options），
   只有官網本來就公開的科別、醫師、診間，沒有任何使用者資料。打字的對話方式照舊能用。
 - 查詢：目前叫到幾號、還差幾號、預估幾點到幾點輪到（monitor.window）。回覆不算推播則數，想看幾次都可以。在 LINE 上是一張卡片（card()）：
   上面一條顏色講現在該做什麼，中間是號碼和進度條；文字版（status()）留給終端機和通知預覽。「說明」也是卡片（help_card()）。
@@ -49,6 +50,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import re
@@ -137,11 +139,14 @@ def box(layout, contents, **kw):
 LIFF_ID = os.environ.get("LIFF_ID", "")             # 訂閱表單（liff.html）的編號，不是機密；沒設定就沒有表單
 
 
+PAGES = {"訂閱": "", "查即時叫號": "?board=1", "查其他診間": "?board=1"}      # 開表單頁面的按鈕 → 網址後面接什麼（liff.html 看 board=1 決定是哪一種）
+
+
 def action(label, text=None):
     """按了會怎樣（卡片的按鈕和快速回覆共用）：替使用者送出 text（沒給就是按鈕上的字）。
-    「訂閱」例外：有表單就開表單，跟選單的「訂閱」（richmenu.py）同一個動作，不要同一個字有兩種結果。自己打「訂閱」兩個字還是走對話。"""
-    if label == "訂閱" and LIFF_ID:
-        return {"type": "uri", "label": label, "uri": "https://liff.line.me/" + LIFF_ID}
+    PAGES 裡的例外：有表單就開表單。「訂閱」跟選單的「訂閱」（richmenu.py）同一個動作，不要同一個字有兩種結果；自己打「訂閱」兩個字還是走對話。"""
+    if label in PAGES and LIFF_ID:
+        return {"type": "uri", "label": label, "uri": "https://liff.line.me/" + LIFF_ID + PAGES[label]}
     return {"type": "message", "label": label, "text": text or label}
 
 
@@ -294,6 +299,8 @@ def card(v):
     foot = [button("更新", "查詢", style="primary", color=BLUE)]
     if ph != "future":
         foot.append(button("已叫到" if ph == "reached" or sub["state"].get("arrived") else "我到了"))
+    if LIFF_ID:                                              # 有訂閱的人按「查詢」只會看到自己的；想看別的診間從這裡進去
+        body.append(button("查其他診間", style="link"))
     return bubble(color, title, [v["who"], label(sub)], body, foot)
 
 def iso(t):
@@ -396,6 +403,7 @@ class Bot:
         self.ctx = None            # 今天的醫師歷史（estimate.context_of），每天第一輪重算
         self.done = None           # 上一輪的「現在」，同一輪不跑兩次
         self.opts = (None, b"")    # 表單要的清單，同一分鐘內只算一次
+        self.live = (None, b"")    # 即時叫號頁要的燈號，同一分鐘內只算一次
 
     # ---------- 讀收集器的資料 ----------
 
@@ -506,6 +514,9 @@ class Bot:
             self.talk[uid] = {"step": "mode", "only": True}
             return [ASK_MODE], list(es.MODES)
         if text in ("查詢", "狀態"):
+            if not mine and LIFF_ID:                          # 沒有訂閱也可以看各診間現在叫到幾號（Bot 只能回訊息，頁面要使用者自己點開）
+                say = "目前沒有進行中的訂閱。可以先看各診間現在叫到幾號，或訂閱出門提醒。"
+                return [rich(say, text_card(BLUE, "還沒有訂閱", [], [say.split("。", 1)[1]], ["查即時叫號", "訂閱"]))], ["訂閱"]
             if not mine:
                 return ["目前沒有進行中的訂閱。按「訂閱」開始。"], ["訂閱"]
             views = [self.view(x, wall) for x in mine]        # 文字版和卡片版；好幾個訂閱就左右滑
@@ -666,6 +677,30 @@ class Bot:
             body = {"slots": [x for x in slots if x["doctors"]], "travels": TRAVELS, "modes": list(es.MODES)}
             self.opts = (key, json.dumps(body, ensure_ascii=False).encode())
         return self.opts[1]
+
+    def board(self, wall):
+        """即時叫號頁要的燈號（JSON 的位元組）：{"at": 資料時間, "stale": 資料是不是停住了, "live": {"今天上午|診間|科別": 那個診次}}。
+        診次的鍵和 options() 的清單對得起來（時段、診間 r、科別 s）。只有官網本來就公開的資料，誰來問都是同一份；
+        這個路徑不用登入，所以一分鐘只算一次，其餘回同一份。叫到幾號、速度的算法同查詢（first_look.real_calls、pace）。"""
+        key = wall.replace(second=0, microsecond=0)
+        if self.live[0] != key:
+            conn, today = es.ro(self.cdb), wall.date().isoformat()
+            _, fresh, poll = self.clock(conn, wall)
+            slot, live = {flag: label for label, (date, flag) in whens(wall).items() if date == today}, {}
+            rows = conn.execute("SELECT s.id, s.time_flag, s.room, s.section_name, s.room_place, o.ts, o.cur_seq cur, o.tot_seq tot, o.cur_waiting wait "
+                                "FROM sessions s JOIN observations o ON o.session_id=s.id WHERE s.clinic_date=? AND o.ts<=? ORDER BY s.id, o.ts", (today, iso(wall)))
+            for _, obs in itertools.groupby(rows, key=lambda r: r["id"]):
+                obs = [dict(r, ts=datetime.fromisoformat(r["ts"])) for r in obs]
+                o, calls = obs[-1], fl.real_calls(obs)
+                if o["time_flag"] in slot:
+                    pace = fl.pace(calls)
+                    live[f"{slot[o['time_flag']]}|{o['room']}|{o['section_name'] or ''}"] = {
+                        "cur": calls[-1][1] if calls else 0, "t": f"{calls[-1][0]:%H:%M}" if calls else None, "tot": o["tot"], "wait": o["wait"],
+                        "over": bool(o["tot"] and (o["cur"] or 0) > o["tot"]),      # 燈號超過最末號：看診號都叫過一輪了（DESIGN.md §5.2）
+                        "pace": pace and round(pace, 1), "place": o["room_place"] or ""}
+            body = {"at": f"{poll:%H:%M}" if poll else "", "stale": not fresh or poll is None or (wall - poll).total_seconds() > mo.STALE_MIN * 60, "live": live}
+            self.live = (key, json.dumps(body, ensure_ascii=False).encode())
+        return self.live[1]
 
     def form(self, uid, text, wall):
         """表單送出的訂閱（liff.html 的 message()）。一行，用空白隔開：
@@ -893,6 +928,8 @@ def serve(cdb, bundle, sdb, port):
                 return self.answer(200, page, "text/html; charset=utf-8")
             if path == "/liff/options":
                 return self.answer(200, bot.options(datetime.now(TZ)), "application/json; charset=utf-8")
+            if path == "/liff/board":
+                return self.answer(200, bot.board(datetime.now(TZ)), "application/json; charset=utf-8")
             self.answer(200)
 
         def do_POST(self):
@@ -992,6 +1029,7 @@ def selftest():
     q = messages(["a"], ["訂閱", "查詢"])[0]["quickReply"]["items"]
     assert q[0]["action"] == {"type": "uri", "label": "訂閱", "uri": "https://liff.line.me/1234-abcd"} and q[1]["action"]["type"] == "message"
     assert button("訂閱")["action"]["type"] == "uri" and button("更新", "查詢")["action"] == {"type": "message", "label": "更新", "text": "查詢"}
+    assert button("查即時叫號")["action"]["uri"] == "https://liff.line.me/1234-abcd?board=1" and "查其他診間" in json.dumps(card(wait), ensure_ascii=False)
     assert help_card()["footer"]["contents"][0]["action"]["type"] == "uri" and note_card("ended", wait["sub"], "", "x")["footer"]["contents"][0]["action"]["type"] == "uri"
     LIFF_ID = ""
     # 卡片被 LINE 拒絕（400）：同一則改用純文字再送一次，通知不能掉
@@ -1048,6 +1086,10 @@ def selftest():
 
     # 訂閱：一步一步問，答錯再問同一題；第一次要問提醒方式
     assert say("你好", at(7, 20))[0] == [HELP] and "沒有進行中" in say("查詢", at(7, 20))[0][0]
+    LIFF_ID = "1234-abcd"                                                    # 有表單：沒訂閱按「查詢」給一張可以開即時叫號頁的卡片
+    got = say("查詢", at(7, 20))[0][0]
+    assert "沒有進行中" in got and [x["action"]["uri"][-8:] for x in got.flex["footer"]["contents"]] == ["?board=1", "234-abcd"]
+    LIFF_ID = ""
     assert say("訂閱", at(7, 20))[1][0] == "今天上午" and "請從下面" in say("後天", at(7, 20))[0][0]
     assert "診間號碼" in say("今天上午", at(7, 20))[0][0] and "找不到第 9999 診" in say("9999", at(7, 20))[0][0]
     # 用醫師的名字找診間。找不到：講他最近在哪幾個時段；名字只打一部分、有好幾位：問是哪一位
@@ -1100,6 +1142,10 @@ def selftest():
     late = say("查詢", at(8, 37), "U2")[0][0]                                  # 資料停在 08:30：不估，只講資料可能不是最新的
     assert "隨時可能輪到" not in late and "資料停在 08:30" in late
     es.earliest = keep
+    # 即時叫號頁的燈號：鍵和表單的清單對得起來，一分鐘只算一次；資料停住會標出來
+    b = json.loads(bot.board(at(8, 31)))
+    assert b["at"] == "08:30" and not b["stale"] and b["live"]["今天上午|127|CV科"]["cur"] == 3 and b["live"]["今天上午|127|CV科"]["t"] == "08:30"
+    assert bot.board(at(8, 31, 23).replace(second=40)) is bot.board(at(8, 31)) and json.loads(bot.board(at(8, 37)))["stale"]
     n = len(pushed)
     assert bot.step(at(8, 40)) == 2 and {to: t[0] for to, t in pushed[n:]}["U1"] == "【上午 第 127 診 CV科 王CV醫師】燈號到 8 號了，請進診間。" and pushed[-1][1][0].flex["header"]["contents"][0]["text"] == "叫到你的號碼了" and not subs() and not subs("U2")
     assert bot.db.execute("SELECT count(*) FROM subscriptions WHERE line_id IS NOT NULL").fetchone()[0] == 0

@@ -6,6 +6,8 @@
   （linebot.py 的 Bot.form；那一行的格式兩邊要一致）。這一頁不送任何資料到別的地方。
 - 只在 LINE 裡、從聊天室開啟時才能送出；其他情況顯示說明，不讓人白填。
 - 字和按鈕都放大，給年長的使用者用。只用瀏覽器內建的東西，沒有框架。
+- 網址帶 board=1 是「查即時叫號」（BOARD）：只留選時段、選醫師兩步，下面顯示那個診間現在叫到幾號，每分鐘重讀一次 board。
+  按「訂閱這一診」就變回表單，醫師已經選好。燈號是官網公開的資料，不需要知道使用者是誰。
 -->
 <html lang="zh-Hant">
 <head>
@@ -38,12 +40,21 @@
   #go { width: 100%; min-height: 58px; border: 0; border-radius: 14px; background: var(--green); color: #fff; font-size: 21px; font-weight: 700; }
   #go:disabled { background: #b8c1c9; }
   #msg { color: var(--warn); font-size: 16px; margin: 0 0 8px; min-height: 0; }
+  body.board .form, body.board #bar, body:not(.board) #live { display: none; }
+  #live .who { font-size: 19px; font-weight: 700; margin: 0 0 4px; }
+  #live .cap { color: var(--soft); font-size: 16px; text-align: center; margin: 8px 0 0; }
+  #live .num { font-size: 76px; font-weight: 700; line-height: 1.1; text-align: center; margin: 0 0 8px; color: #2f5d8a; }
+  #live .row { display: flex; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); padding: 10px 0; margin: 0; }
+  #live .row span:first-child { color: var(--soft); white-space: nowrap; }
+  #live .row span:last-child { font-weight: 700; text-align: right; }
+  #live .hint.warn { color: var(--warn); }
+  #sub { width: 100%; min-height: 58px; margin-top: 14px; border: 0; border-radius: 14px; background: var(--green); color: #fff; font-size: 20px; font-weight: 700; }
   #notice { background: #fff4e5; border: 1px solid #f0c98a; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; font-size: 16px; display: none; }
 </style>
 </head>
 <body>
-<h1>設定出門提醒</h1>
-<p class="sub">填好送出，該出門的時候會用 LINE 通知你。</p>
+<h1 id="title">設定出門提醒</h1>
+<p class="sub" id="lead">填好送出，該出門的時候會用 LINE 通知你。</p>
 <div id="notice"></div>
 
 <section>
@@ -62,20 +73,22 @@
   <p class="hint" id="docnote"></p>
 </section>
 
-<section>
+<section id="live"></section>
+
+<section class="form">
   <h2><b>3</b>你的看診號</h2>
   <input type="number" id="n" inputmode="numeric" min="1" max="500" placeholder="例如 35">
   <p class="hint">掛號單、掛號成功的簡訊或醫院 App 上的號碼。</p>
 </section>
 
-<section>
+<section class="form">
   <h2><b>4</b>從出門到診間門口要幾分鐘</h2>
   <div class="chips" id="travels"></div>
   <label class="f" for="travel">或自己輸入分鐘數（包含停車、走路）</label>
   <input type="number" id="travel" inputmode="numeric" min="1" max="180" placeholder="例如 25">
 </section>
 
-<section>
+<section class="form">
   <h2><b>5</b>提醒方式</h2>
   <label class="mode"><input type="radio" name="mode" value="少等"><b>少等</b>
     <span>晚一點叫你出門，到場後等得比較短。大約 10 次有 1 次到的時候已經過號。</span></label>
@@ -92,7 +105,9 @@ const LIFF_ID = "__LIFF_ID__";
 const $ = id => document.getElementById(id);
 const el = (tag, text, attrs) => Object.assign(document.createElement(tag), { textContent: text }, attrs || {});
 const ORDER = ["內科系門診", "外科系門診", "婦女醫學部門診", "兒童門診", "獨立部科門診", "特別門診", "傳統醫學門診"];
-let data = null, slot = null, canSend = false;
+let data = null, slot = null, canSend = false, live = null, timer = null;
+// 查即時叫號的模式。LINE 開帶參數的網址會先到「?liff.state=%3Fboard%3D1」再轉到「?board=1」，兩種都認
+let BOARD = decodeURIComponent(location.search).includes("board=1");
 
 function notice(text) { $("notice").textContent = text; $("notice").style.display = "block"; }
 
@@ -150,6 +165,54 @@ function check() {
   document.querySelectorAll(".mode").forEach(m => m.classList.toggle("on", m.querySelector("input").checked));
   $("go").disabled = !canSend || missing() !== "";
   $("msg").textContent = "";
+  showLive();
+}
+
+// 選好的診間現在叫到幾號（查即時叫號的模式才有）
+function showLive() {
+  const x = picked(), box = $("live");
+  box.style.display = BOARD && x ? "" : "none";
+  if (!BOARD || !x) return;
+  const v = live && live.live[`${slot.label}|${x.r}|${x.s}`];
+  const row = (k, val) => { const p = el("p", "", { className: "row" }); p.append(el("span", k), el("span", val)); return p; };
+  const out = [el("p", `${x.d}　第 ${x.r} 診`, { className: "who" })];
+  if (!live) out.push(el("p", "讀不到叫號的資料，請稍後再試。", { className: "hint warn" }));
+  else if (!v) out.push(el("p", "官網上還沒有這個診間今天的叫號資料。", { className: "hint" }));
+  else {
+    out.push(el("p", "目前叫到", { className: "cap" }), el("p", v.cur ? `${v.cur} 號` : "—", { className: "num" }));
+    if (!v.cur) out.push(el("p", "診間還沒開始叫號。", { className: "hint" }));
+    if (v.over) out.push(el("p", "看診號都叫過一輪了，現在可能在看過號或回診的人。", { className: "hint" }));
+    if (v.t) out.push(row("這一號幾點叫的", v.t));
+    if (v.tot) out.push(row("目前掛到", `${v.tot} 號`));
+    if (v.wait !== null) out.push(row("現場等候", `${v.wait} 人`));
+    if (v.pace) out.push(row("今天每號大約", `${v.pace} 分鐘`));
+    if (v.place) out.push(row("診間位置", v.place));
+    out.push(el("p", live.stale ? `資料停在 ${live.at}，可能不是最新的。` : `資料時間 ${live.at}，每分鐘自動更新。`, { className: "hint" + (live.stale ? " warn" : "") }));
+  }
+  out.push(el("button", "訂閱這一診的出門提醒", { id: "sub", type: "button", onclick: toForm }));
+  box.replaceChildren(...out);
+}
+
+async function loadLive() {
+  try { live = await (await fetch("board", { cache: "no-store" })).json(); } catch (e) { live = null; }
+  showLive();
+}
+
+// 兩種模式共用一頁：查即時叫號只有前兩步，按「訂閱這一診」變回表單（選好的醫師留著）
+function setMode(board) {
+  BOARD = board;
+  document.body.classList.toggle("board", board);
+  $("title").textContent = document.title = board ? "查即時叫號" : "設定出門提醒";
+  $("lead").textContent = board ? "選醫師，看那個診間現在叫到幾號。" : "填好送出，該出門的時候會用 LINE 通知你。";
+  clearInterval(timer);
+  if (board) { loadLive(); timer = setInterval(loadLive, 60000); }
+}
+
+function toForm() {
+  setMode(false);
+  if (!canSend) notice("這一頁要在 LINE 裡，從聊天室開啟，才能送出訂閱。");
+  check();
+  $("n").scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 // 送給 Bot 的那一行字，例如「訂閱 今天下午 吳尚儒 2327診 5號 路程30分 不過號」。格式要和 linebot.py 的 Bot.form 一致。
@@ -178,8 +241,10 @@ async function send() {
 
 function render() {
   const slots = $("slots");
-  if (!data.slots.length) notice("目前沒有可以訂閱的門診（只支援週一到週五的上午、下午診）。");
-  data.slots.forEach(s => {
+  const list = BOARD ? data.slots.filter(s => s.label.startsWith("今天")) : data.slots;      // 即時叫號只有今天的
+  if (!list.length) notice(BOARD ? "今天現在沒有可以查的門診（只支援週一到週五的上午、下午診，已經結束的診次不列）。"
+                                 : "目前沒有可以訂閱的門診（只支援週一到週五的上午、下午診）。");
+  list.forEach(s => {
     const b = el("button", s.label, { type: "button" });
     b.onclick = () => { slot = s; [...slots.children].forEach(c => c.classList.toggle("on", c === b)); $("find").value = ""; fillSections(); };
     slots.append(b);
@@ -197,17 +262,11 @@ function render() {
   $("n").oninput = check;
   document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = check);
   $("go").onclick = send;
-  if (data.slots.length === 1) slots.firstChild.click();
+  if (list.length === 1) slots.firstChild.click();
   fillSections();
 }
 
-async function start() {
-  try {
-    data = await (await fetch("options", { cache: "no-store" })).json();
-  } catch (e) {
-    return notice("讀不到門診的清單，請稍後再開一次。也可以回聊天室輸入「訂閱」，用對話的方式訂閱。");
-  }
-  render();
+async function initLiff() {
   try {
     if (!LIFF_ID) throw new Error("no liff id");
     await liff.init({ liffId: LIFF_ID });
@@ -215,7 +274,20 @@ async function start() {
   } catch (e) {
     canSend = false;
   }
-  if (!canSend) notice("這一頁要在 LINE 裡，從聊天室下方的選單按「訂閱」開啟，才能送出。");
+}
+
+async function start() {
+  const first = location.search.includes("liff.state");      // LINE 還要再轉一次址：先讓它轉，免得畫面畫兩次
+  if (first) await initLiff();
+  setMode(BOARD);
+  try {
+    data = await (await fetch("options", { cache: "no-store" })).json();
+  } catch (e) {
+    return notice("讀不到門診的清單，請稍後再開一次。也可以回聊天室輸入「訂閱」，用對話的方式訂閱。");
+  }
+  render();
+  if (!first) await initLiff();
+  if (!canSend && !BOARD) notice("這一頁要在 LINE 裡，從聊天室下方的選單按「訂閱」開啟，才能送出。");
   check();
 }
 start();
