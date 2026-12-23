@@ -6,6 +6,7 @@
 組員：羅志緯（5115050039）、鄭博仁（5115050003）、張佳筑（5115050030）
 
 **展示網站**：<https://davidlo3917.github.io/vghtc-queue-agent/>（重播一個真實上午診，選號碼和路程，看系統什麼時候通知出門）
+**專題影片**：<https://www.youtube.com/watch?v=SkToiQq9QDo>
 **論文**：[vghtc-queue-agent-paper](https://github.com/davidlo3917/vghtc-queue-agent-paper)（投稿 ICEIB 2027）
 
 > 目前階段：**期末（2026-12）**。收集器、分析、模型、Agent 與 LINE Bot 都已上線；出門規則用兩段沒看過的資料確認過。還沒做的：LLM 的公告分類與說明文字、較大規模的真人測試、三項資安改善（見「狀態」）。
@@ -92,6 +93,7 @@ Introduction 引用的官方統計：
 ## Demo
 
 - **展示網站**：<https://davidlo3917.github.io/vghtc-queue-agent/>，重播一個真實上午診，不用安裝。
+- **專題影片**：<https://www.youtube.com/watch?v=SkToiQq9QDo>，專題介紹與手機操作模擬。
 - **LINE Bot**：在 LINE 搜尋 `@523ugvfo` 加好友，按「查詢」→「查即時叫號」，不用訂閱就能試（平日上午、下午診的時段才有燈號）。
 - **在自己的電腦上和 Bot 對話**：不用 LINE 帳號，見下面的「Agent 與 LINE Bot」。
 
