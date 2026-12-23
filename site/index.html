@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>幾點該出發？</title>
+<meta name="claude:search" content="臺中榮總門診出門提醒專題 VGHTC Queue Agent 的展示頁。上半部可以選看診號、路程和提醒方式，重播一個真實上午診的燈號，看系統什麼時候通知出門、到場後等多久。下半部是方法、驗證結果、資安設計和文件連結。深藍底、白色大數字的叫號看板風格，也可以叫 queue demo 或門診叫號 demo。">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap">
+<style>
+:root{color-scheme:light dark;--navy:#16263f;--deep:#0f1b2e;--panel:#213655;--line:#3b527a;--soft:#b9c7dc;--go:#06c755;--goink:#06261a;--late:#ff8a5c;
+--bg:light-dark(#fff,#101a2a);--ink:light-dark(#16263f,#eef3fa);--mute:light-dark(#53627a,#a9b8cd);--rule:light-dark(#d5dde8,#2c3e5b);--tint:light-dark(#e9f0f9,#1a2a44);--bar:light-dark(#a9b9d0,#516a92);--gotext:light-dark(#067a37,#4be08a);--latetext:light-dark(#b8431a,#ff9d75)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(32px,5vw,50px);line-height:1.1;font-weight:900}h2{font-size:clamp(26px,3.4vw,38px);line-height:1.25;font-weight:900;text-wrap:balance}h3{font-size:18px;line-height:1.4}
+.w{max-width:1240px;margin:auto;padding:0 clamp(16px,3vw,32px)}section{padding:clamp(48px,7vw,88px) 0}
+a{color:inherit;text-underline-offset:4px}.note{font-size:14px;color:var(--mute)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#demo{background:var(--navy);color:#fff;padding:28px 0 36px}
+.top{display:flex;justify-content:space-between;align-items:end;gap:12px 32px;flex-wrap:wrap;margin-bottom:22px}.top p{max-width:34em;color:var(--soft)}
+.grid{display:grid;grid-template-columns:250px minmax(0,1fr) 290px;gap:16px;align-items:stretch}
+.card{background:var(--deep);border-radius:14px;padding:18px}
+fieldset{border:0;padding:0;margin:0 0 18px}legend,.lab{font-size:14px;color:var(--soft);padding:0;margin-bottom:6px;display:block}
+#no{width:100%;height:44px;accent-color:var(--go);margin:0}#noOut{font-size:44px;font-weight:900;line-height:1}
+.chips{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.chips.two{grid-template-columns:1fr 1fr}
+.chips label{position:relative;display:grid;place-items:center;text-align:center;min-height:44px;border:1px solid var(--line);border-radius:9px;font-size:15px;line-height:1.25;cursor:pointer;padding:4px}
+.chips input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}.chips label:has(:checked){background:#fff;color:var(--navy);font-weight:700;border-color:#fff}.chips label:has(:focus-visible),button:focus-visible,#no:focus-visible,#seek:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+.board{display:flex;align-items:end;gap:8px 28px;flex-wrap:wrap}.board div{line-height:1.1}.board b{display:block;font-size:64px;font-weight:900;line-height:1;font-variant-numeric:tabular-nums}.board .sm b{font-size:36px}.board span{font-size:14px;color:var(--soft)}
+#chart{display:block;width:100%;height:270px;margin-top:10px}#chart text{font:13px "Noto Sans TC",sans-serif;fill:var(--soft)}
+.play{display:flex;gap:12px;align-items:center;margin-top:6px}.play button{flex:none;min-width:92px;height:44px;border:0;border-radius:9px;background:var(--go);color:var(--goink);font:700 16px "Noto Sans TC",sans-serif;cursor:pointer}#seek{flex:1;height:44px;accent-color:#fff}
+.phone{background:#8fa9c9;color:#16263f;border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;min-height:440px}.phone h3{font-size:15px;text-align:center}
+.msg{background:#fff;border-radius:12px;padding:10px 12px;font-size:14.5px;line-height:1.55}.msg b{display:block;font-size:16px}.msg time{float:right;font-size:13px;color:#53627a}.msg.leave{border-top:6px solid #c06a00}.msg.ok{border-top:6px solid #06c755}.msg.bad{border-top:6px solid #c8441a}
+#out{margin-top:16px;background:var(--panel);border-radius:14px;padding:16px 18px;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,2fr);gap:14px 28px;align-items:center}#out strong{font-size:26px;line-height:1.3;font-weight:900;display:block}
+.bars{display:grid;gap:7px}.bars div{display:grid;grid-template-columns:11em minmax(0,1fr) 5.2em;gap:10px;align-items:center;font-size:14.5px}.bars i{display:block;height:16px;border-radius:4px;background:#8ea4c5;min-width:3px}.bars .me i{background:var(--go)}.bars .miss i{background:transparent;border:1px dashed var(--late);width:100%!important}.bars .miss span:last-child{color:var(--late)}
+#demo .note{color:var(--soft);margin-top:14px;max-width:62em}
+@media(max-width:1020px){.grid{grid-template-columns:240px minmax(0,1fr)}.phone{grid-column:1/-1;min-height:220px}}
+@media(max-width:700px){.grid,#out{grid-template-columns:minmax(0,1fr)}.board b{font-size:52px}.bars div{grid-template-columns:8.6em minmax(0,1fr) 4.8em}}
+</style>
+<section id="demo"><div class="w">
+  <div class="top"><h1>幾點該出發？</h1><p>同一個上午診，有時兩分鐘跳 13 號，有時 36 分鐘不動。選你的號碼和路程，看系統什麼時候叫你出門。</p></div>
+  <div class="grid">
+    <form class="card" onsubmit="return false">
+      <label class="lab" for="no">你的看診號</label><output id="noOut" for="no">26</output>
+      <input id="no" type="range" min="1" max="63" value="26">
+      <fieldset><legend>路程（分鐘）</legend><div class="chips" id="trips"></div></fieldset>
+      <fieldset style="margin:0"><legend>提醒方式</legend><div class="chips two"><label><input type="radio" name="mode" value="wait" checked>少等</label><label><input type="radio" name="mode" value="safe">不過號</label></div></fieldset>
+    </form>
+    <div class="card">
+      <div class="board"><div><span>目前叫到</span><b id="cur">—</b></div><div class="sm"><span>時間</span><b id="clock">07:45</b></div><div class="sm"><span>還差</span><b id="left">—</b></div></div>
+      <svg id="chart" role="img" aria-label="這個診次的叫號進度曲線"></svg>
+      <div class="play"><button id="play" type="button">播放</button><input id="seek" type="range" min="450" max="722" value="465" aria-label="時間軸"></div>
+    </div>
+    <div class="phone"><h3>LINE 通知</h3><div id="msgs" aria-live="polite" style="display:grid;gap:8px"></div></div>
+  </div>
+  <div id="out"><div><span class="lab" style="margin:0">這個例子的結果</span><strong id="verdict"></strong></div><div class="bars" id="cmp"></div></div>
+  <p class="note">燈號是 2026 年 11 月 18 日臺中榮總某腎臟科上午診的公開紀錄。為了能在瀏覽器裡執行，這一頁用的是系統的備援規則：開診前查歷史表，開診後「還差幾號就出門」。上線的 LINE Bot 開診後改用 64 個特徵的分位數模型。單一診次只是例子，整體成效看下面的驗證。</p>
+</div></section>
+
+<style>
+.w.two{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:32px clamp(32px,6vw,88px);align-items:start}@media(max-width:820px){.w.two{grid-template-columns:minmax(0,1fr)}}
+.big{font-size:clamp(84px,14vw,168px);font-weight:900;line-height:.95;letter-spacing:-.03em}.split{display:flex;height:52px;border-radius:8px;overflow:hidden;margin:6px 0 18px;font-weight:700;font-size:15px}.split span{display:grid;place-items:center;background:var(--tint)}.split span:first-child{background:#ff8a5c;color:#2b1006}
+.lead{font-size:18px;max-width:34em;margin-top:14px}
+</style>
+<section><div class="w two">
+  <div><p class="big">48%</p><p class="lead">調校過的模型，只有 48% 的預測誤差在 10 分鐘以內。換序列模型、加 38 個特徵、每天重訓，比例都沒有變高。</p></div>
+  <div><h2>猜不準幾點輪到，但可以決定何時出發</h2>
+  <p class="lead" style="margin-bottom:26px">誤差大多來自長時間停滯，而公開資料看不出停滯會多久。所以我們改問：最快多久可能輪到？這個時間一短於路程，就該出門。</p>
+  <span class="note">遇到停滯的案例占所有預測</span><div class="split"><span style="width:46%">46%</span><span style="width:54%">沒遇到 54%</span></div>
+  <span class="note">占總絕對誤差</span><div class="split"><span style="width:70%">70%</span><span style="width:30%">30%</span></div></div>
+</div></section>
+
+<style>
+#how{background:var(--tint)}.steps{list-style:none;margin:34px 0 0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0}.steps li{padding:18px 18px 0 0;border-top:4px solid var(--ink);position:relative}.steps li:nth-child(4){border-color:var(--go)}.steps h3{font-size:20px;font-weight:900;margin-bottom:4px}.steps code{font-size:13px;color:var(--mute)}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin-top:44px}.facts b{font-size:40px;font-weight:900;line-height:1.1;display:block}
+@media(max-width:900px){.steps{grid-template-columns:minmax(0,1fr);gap:18px}.facts{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section id="how"><div class="w"><h2>訂閱之後，Agent 每分鐘自己判斷一次</h2>
+<ol class="steps">
+<li><h3>讀燈號</h3><p>收集器每 60 秒向官網的公開頁面取一次全院進度。</p><code>collector/</code></li>
+<li><h3>估時間</h3><p>算出「最快還要多久輪到」；還沒開診就查歷史表。</p><code>agent/estimate.py</code></li>
+<li><h3>比路程</h3><p>同時看公告的報到期限、代診和速度異常。</p><code>agent/monitor.py</code></li>
+<li><h3>通知</h3><p>該出門了、快輪到了、叫到了；過號就說明怎麼補報到。</p><code>agent/linebot.py</code></li>
+<li><h3>記錄</h3><p>記下「我到了」「已叫到」的回報，結束後清掉 LINE ID。</p><code>agent/store.py</code></li></ol>
+<div class="facts"><p><b>53.8 萬筆</b>進度變化紀錄，10/22 至 12/12</p><p><b>8,920 個診次</b>涵蓋 782 位醫師</p><p><b>每分鐘 1 次</b>對醫院的請求，不隨訂閱人數增加</p></div>
+</div></section>
+
+<style>
+.res .bars div{grid-template-columns:13em minmax(0,1fr) 4em;font-size:16px}.res .bars i{height:26px;background:var(--bar)}.res .bars .me i{background:var(--go)}.res .bars .me{font-weight:700}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;margin-top:16px}th,td{padding:11px 8px;text-align:right;border-bottom:1px solid var(--rule)}th:first-child,td:first-child{text-align:left}thead th{font-size:14px;color:var(--mute);font-weight:500}td b{color:var(--gotext)}
+@media(max-width:600px){.res .bars div{grid-template-columns:8.5em minmax(0,1fr) 3.4em;font-size:14px}th,td{padding:9px 3px;font-size:13px}}
+</style>
+<section class="res"><div class="w two">
+  <div><h2>路程 30 分鐘，比一直盯著官網少等 11 分鐘</h2><p class="lead">可調的做法都調到約 5% 過號率再比，看到場後空等的中位數。數字來自 11/10 至 11/16 的歷史重播。</p></div>
+  <div class="bars" id="res"></div>
+</div>
+<div class="w two" style="margin-top:64px">
+  <div><h2>沒看過的 11 個平日，12 組過號率都達標</h2><p class="lead">設定先固定，再重播 2,588 個診次、16,808 個模擬案例。目標是多日合計；單日最高，少等 11.5%，不過號 6.3%。</p></div>
+  <div class="scroll"><table><thead><tr><th>路程（分）</th><th>5</th><th>10</th><th>15</th><th>30</th><th>45</th><th>60</th></tr></thead><tbody>
+  <tr><td>少等<br><span class="note">目標 10%</span></td><td><b>8.9%</b></td><td><b>9.2%</b></td><td><b>8.8%</b></td><td><b>8.9%</b></td><td><b>8.7%</b></td><td><b>8.2%</b></td></tr>
+  <tr><td>不過號<br><span class="note">目標 5%</span></td><td><b>4.4%</b></td><td><b>3.9%</b></td><td><b>4.5%</b></td><td><b>4.2%</b></td><td><b>4.2%</b></td><td><b>3.7%</b></td></tr></tbody></table>
+  <p class="note" style="margin-top:12px">2026/11/27 至 12/11 的歷史重播，假設收到通知就出門。目前只有 2 位使用者試用，還不能估計真人的過號率。</p></div>
+</div></section>
+
+<style>
+#sec{background:var(--navy);color:#fff}#sec .lead,#sec li{color:#dfe7f2}#sec ul{margin:0;padding:0;list-style:none}#sec li{padding:15px 0;border-bottom:1px solid var(--line);display:grid;grid-template-columns:9em minmax(0,1fr);gap:16px}#sec li b{color:#fff}
+@media(max-width:600px){#sec li{grid-template-columns:minmax(0,1fr);gap:2px}}
+</style>
+<section id="sec"><div class="w two"><div><h2>不收身分證、病歷號和定位</h2><p class="lead">2026 年 12 月 15 日用 gitleaks、semgrep、pip-audit 加人工檢查，找到四項風險，一項已修正，三項處理中。</p></div>
+<ul><li><b>主機</b><span>不對外開放任何連接埠，SSH 只能經由 IAP。</span></li><li><b>金鑰與驗簽</b><span>LINE 簽章在主機上驗證，金鑰不放在公開入口。</span></li><li><b>已修正</b><span>單行超過 80 字直接拒絕，避免長訊息拖慢 Bot。</span></li><li><b>處理中</b><span>入口提前驗簽、單一帳號的推播上限、備份的保存期限。</span></li></ul></div></section>
+
+<style>
+.docs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 40px;margin-top:26px}.docs a{display:block;padding:18px 0;border-top:2px solid var(--ink);text-decoration:none}.docs a:hover h3{text-decoration:underline}.docs h3{font-weight:900;font-size:20px}
+footer{padding:28px 0 44px;border-top:1px solid var(--rule);font-size:14px;color:var(--mute)}@media(max-width:760px){.docs{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section><div class="w"><h2>程式、文件與論文</h2><div class="docs">
+<a href="https://github.com/davidlo3917/vghtc-queue-agent"><h3>程式碼</h3><p>收集器、分析腳本、Agent 與 LINE Bot。</p></a>
+<a href="https://github.com/davidlo3917/vghtc-queue-agent/blob/main/DESIGN.md"><h3>設計文件</h3><p>需求、架構、演算法，以及每一次驗證的完整數字。</p></a>
+<a href="https://github.com/davidlo3917/vghtc-queue-agent-paper"><h3>論文</h3><p>投稿 ICEIB 2027 的英文初稿與原始檔。</p></a></div></div></section>
+<footer><div class="w">國立中興大學人工智慧學位學程「人工智慧與資訊安全」期末專題。羅志緯、鄭博仁、張佳筑，指導教授陳煥。<br>這是學生專題，不是臺中榮總的官方服務。提醒僅供參考，報到期限以院方公告為準。</div></footer>
+
+<script src="data.js"></script>
+<script>
+{
+const $=i=>document.getElementById(i),T=[5,10,15,30,45,60],A=450,Z=722,PACE=3.2;
+const hm=m=>String(m/60|0).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+const at=m=>{let c=0;for(const [t,n] of DATA.calls)if(t<=m)c=n;return c};
+$('trips').innerHTML=T.map(t=>`<label><input type="radio" name="trip" value="${t}"${t===30?' checked':''}>${t}</label>`).join('');
+$('res').innerHTML=[['一開診就到場',127],['開診時查一次',78],['每 15 分鐘查官網',57],['持續查官網心算',53],['只用醫師歷史速度',47],['我們的模型',42,1]].map(([n,v,me])=>`<div class="${me?'me':''}"><span>${n}</span><i style="width:${v/1.27}%"></i><span>${v} 分</span></div>`).join('');
+let S,now=465,timer=0;
+// 和 agent/monitor.py 的 tick 相同的順序：開診前查表，開診後看門檻，燈號先過了就當下通知
+function plan(){
+  const n=+$('no').value,trip=+document.querySelector('[name=trip]:checked').value,mode=document.querySelector('[name=mode]:checked').value,i=T.indexOf(trip);
+  const call=DATA.calls.find(c=>c[1]>=n)[0];let leave=0,why='';
+  for(let m=A;m<Z&&!leave;m++){const c=at(m);
+    if(!c){if(m+trip>=510+DATA.pre[mode][i][n-1]){leave=m;why='pre'}}
+    else if(c>=n){leave=m;why='passed'}
+    else if(n-c<=DATA.gap[mode][i]){leave=m;why='gap'}}
+  let naive=0;for(let m=A;m<Z&&!naive;m++){const c=at(m);if(c&&(n-c)*PACE<=trip)naive=m}
+  S={n,trip,mode,call,leave,why,arrive:leave+trip,naive:naive+trip};
+}
+function msgs(){
+  const {n,trip,call,leave,why,arrive}=S,out=[],add=(t,k,h,b)=>{if(t<=now)out.push(`<div class="msg ${k}"><time>${hm(t)}</time><b>${h}</b>${b}</div>`)};
+  const c=at(leave);
+  if(why==='pre')add(leave,'leave','該出門了',`診間還沒開始叫號，${n} 號可能很早就輪到，路程 ${trip} 分鐘。`);
+  else if(why==='gap')add(leave,'leave','該出門了',`目前叫到 ${c} 號，你是 ${n} 號（還差 ${n-c} 號），路程 ${trip} 分鐘，請現在出門。`);
+  else add(leave,'bad','燈號已經過了',`目前 ${c} 號。到場後重新插卡報到，再等兩個順號。`);
+  if(arrive<=call){
+    add(arrive,'','我到了','（使用者按下按鈕）');
+    const near=DATA.calls.find(([t,x])=>t>arrive&&x<n&&n-x<=5&&n-at(t-1)>5);
+    if(near)add(near[0],'','快輪到了',`目前叫到 ${near[1]} 號，還差 ${n-near[1]} 號，請回到診間門口。`);
+    add(call,'ok','叫到了',`燈號到 ${n} 號了，請進診間。`);
+  }else if(why!=='passed')add(call,'bad','燈號到了',`還沒到的話，到場後重新插卡報到，再等兩個順號。`);
+  $('msgs').innerHTML=out.reverse().join('')||'<div class="msg">訂閱成功。該出門的時候會通知你。</div>';
+}
+function draw(){
+  const s=$('chart'),W=s.clientWidth||600,H=s.clientHeight||270,L=34,R=10,U=14,D=26,x=m=>L+(m-A)/(Z-A)*(W-L-R),y=n=>H-D-n/66*(H-U-D);
+  const path=a=>{let d='',p=0;for(const [t,n] of a){d+=(d?`V`:`M${x(t)} ${y(0)}V`)+y(n);d=d.replace(/V([^V]*)$/,`V$1`);p=n;d+='';const k=a[a.findIndex(q=>q[0]===t)+1];d+=`H${x(k?k[0]:Math.min(Z,Math.max(t,a.end||t)))}`}return d};
+  const seen=DATA.calls.filter(c=>c[0]<=now);seen.end=now;const all=DATA.calls.slice();all.end=Z;
+  let g='';for(const n of [20,40,60])g+=`<path d="M${L} ${y(n)}H${W-R}" stroke="#2c4266"/><text x="0" y="${y(n)+4}">${n}</text>`;
+  for(const m of [480,540,600,660,720])g+=`<text x="${Math.min(x(m),W-24)}" y="${H-6}" text-anchor="middle">${hm(m)}</text>`;
+  const ok=S.arrive<=S.call;
+  if(now>=S.leave){g+=`<rect x="${x(S.leave)}" y="${U}" width="${x(Math.min(now,S.arrive))-x(S.leave)}" height="${H-U-D}" fill="#c06a00" opacity=".45"/>`;
+    if(W>420)g+=`<text x="${x(S.leave)+4}" y="${U+13}" style="fill:#fff">路上</text>`}
+  if(ok&&now>S.arrive)g+=`<rect x="${x(S.arrive)}" y="${U}" width="${x(Math.min(now,S.call))-x(S.arrive)}" height="${H-U-D}" fill="#06c755" opacity=".28"/>`+(x(S.call)-x(S.arrive)>44&&now>=S.call?`<text x="${x(S.arrive)+4}" y="${U+30}" style="fill:#fff">空等</text>`:'');
+  g+=`<path d="${path(all)}" fill="none" stroke="#3b527a" stroke-width="2"/>`;
+  if(seen.length)g+=`<path d="${path(seen)}" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>`;
+  g+=`<path d="M${L} ${y(S.n)}H${W-R}" stroke="#06c755" stroke-dasharray="5 5"/><text x="${W-R}" y="${y(S.n)-6}" text-anchor="end" style="fill:#5df09a;font-weight:700">你的 ${S.n} 號</text><path d="M${x(now)} ${U}V${H-D}" stroke="#fff" opacity=".7"/>`;
+  s.setAttribute('viewBox',`0 0 ${W} ${H}`);s.innerHTML=g;
+  const c=at(now);$('cur').textContent=c?c+' 號':'未開診';$('clock').textContent=hm(now);$('left').textContent=c?(c>=S.n?'到了':S.n-c+' 號'):S.n+' 號';$('noOut').textContent=S.n;$('seek').value=now;msgs();
+}
+function result(){
+  const w=S.call-S.arrive,base=S.call-510,nv=S.call-S.naive,max=Math.max(base,w,nv,1);
+  $('verdict').textContent=w>=0?`${hm(S.leave)} 出門，${hm(S.arrive)} 到，等 ${w} 分鐘輪到`:`${hm(S.leave)} 出門，晚到 ${-w} 分鐘，過號`;
+  const row=(n,v,me)=>`<div class="${me?'me ':''}${v<0?'miss':''}"><span>${n}</span><i style="width:${Math.max(0,v)/max*100}%"></i><span>${v<0?'過號':v+' 分'}</span></div>`;
+  $('cmp').innerHTML=row('照系統的通知',w,1)+row('08:30 開診就到',Math.max(0,base))+row('心算每號 3.2 分',nv);
+}
+const stop=()=>{clearInterval(timer);timer=0;$('play').textContent='播放'};
+const change=()=>{plan();result();draw()};
+const start=()=>{if(now>=Z)now=465;$('play').textContent='暫停';timer=setInterval(()=>{now++;if(now>=Math.min(Z,S.call+12)){draw();stop()}else draw()},70)};
+document.querySelector('form').addEventListener('input',()=>{stop();change();now=Math.min(Z,Math.max(S.call,S.arrive)+4);draw()});
+$('play').addEventListener('click',()=>{if(timer)return stop();if(now>=S.call)now=Math.max(A,Math.min(465,S.leave-15));start()});
+$('seek').addEventListener('input',e=>{stop();now=+e.target.value;draw()});
+const ro=new ResizeObserver(draw);plan();result();now=S.call+4;ro.observe($('chart'));draw();
+}
+</script>
+</body>
+</html>
