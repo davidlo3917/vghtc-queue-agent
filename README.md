@@ -63,6 +63,7 @@ vghtc-queue-agent/
 │   │                         extra_info 與 seq_model（點預測的最後確認）、
 │   │                         advice（出門規則重播、病人端指標；frozen_2026-11-16.json 是凍結的設定）、
 │   │                         requeue（過號的人怎麼插回來、最晚報到時間）
+│   ├── sample/               兩週的範例資料（醫師姓名已換成代號）
 │   ├── dashboard/            監控網頁（Cloud Run + IAP）
 │   ├── deploy/               GCP 建置、安裝、部署、備份腳本
 │   └── docs/HANDOFF.md       2026-10-26 的舊交接文件（內容以 collector/README.md 為準）
@@ -87,6 +88,26 @@ vghtc-queue-agent/
 Introduction 引用的官方統計：
 - 衛生福利部中央健康保險署，「2025 年國人平均每人門診就醫次數前二十大疾病」（全國合計 16.32 次／人）— [連結](https://www.nhi.gov.tw/ch/cp-6015-0907b-3023-1.html)，原始檔 `docs/proposal/sources/`
 - 內政部統計處，「02-01 人口年齡分配按單齡」2025 年底（65 歲以上 20.06%）— [連結](https://statis.moi.gov.tw/micst/webMain.aspx?k=menuy)，原始檔 `docs/proposal/sources/`
+
+## Demo
+
+- **展示網站**：<https://davidlo3917.github.io/vghtc-queue-agent/>，重播一個真實上午診，不用安裝。
+- **LINE Bot**：在 LINE 搜尋 `@523ugvfo` 加好友，按「查詢」→「查即時叫號」，不用訂閱就能試（平日上午、下午診的時段才有燈號）。
+- **在自己的電腦上和 Bot 對話**：不用 LINE 帳號，見下面的「Agent 與 LINE Bot」。
+
+## Installation
+
+需要 Python 3.11 以上。收集器和多數分析只用標準函式庫；模型與 Agent 需要 numpy 和 scikit-learn。
+
+```bash
+git clone https://github.com/davidlo3917/vghtc-queue-agent.git
+cd vghtc-queue-agent
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r agent/requirements.txt
+gunzip -k collector/sample/vghtc_sample_2026-11-03_11-16.db.gz      # 範例資料，解壓後約 21 MB
+```
+
+**範例資料**：`collector/sample/` 是 2026-11-03 至 11-16 的公開燈號（2,576 個診次、158,217 筆變化），資料表格式和正式資料庫相同。醫師姓名換成代號、公告清空，所以不能用來跑 `requeue.py`；期間也比較短，跑出來的數字不會等於報告裡的數字。報告的數字用完整資料庫重算，完整資料可向作者索取。
 
 ## How to Run
 
@@ -117,6 +138,34 @@ python3 analysis/advice.py <新 db> --frozen analysis/frozen_2026-11-16.json --t
 ```
 
 下載備份的指令與結果解讀見 [`collector/README.md`](collector/README.md)。
+
+用範例資料試跑：
+
+```bash
+python3 collector/analysis/first_look.py collector/sample/vghtc_sample_2026-11-03_11-16.db
+python3 collector/analysis/baseline.py collector/sample/vghtc_sample_2026-11-03_11-16.db
+```
+
+### Agent 與 LINE Bot
+
+```bash
+python3 agent/estimate.py train collector/sample/vghtc_sample_2026-11-03_11-16.db sample.pkl     # 訓練並存檔，約 7 分鐘
+python3 agent/linebot.py chat collector/sample/vghtc_sample_2026-11-03_11-16.db sample.pkl --at "2026-11-16 08:30"   # 在終端機和 Bot 對話，把 11/16 當現場
+```
+
+對話裡依序輸入 `訂閱`、`今天上午`、`醫師299`、`40`、`30`、`不過號`，Bot 會立刻判斷該不該出門；再輸入 `+60` 讓時間前進 60 分鐘，會收到「燈號到 40 號了」。範例的 11/16 也在訓練資料裡，這裡只示範流程，不能當成準確度的證據。
+
+正式上線（`linebot.py serve`）需要 LINE 的金鑰，步驟和部署見 [`DESIGN.md`](DESIGN.md) §10。
+
+### 測試
+
+每支程式都有自我檢查，不需要資料庫，也不連外部服務：
+
+```bash
+for f in agent/{store,monitor,estimate,preopen,linebot,richmenu}.py agent/front/main.py collector/analysis/{first_look,baseline,signal_check,model,requeue,advice}.py; do
+  echo "$f"; python3 "$f" --selftest || break
+done
+```
 
 ### Proposal PDF
 

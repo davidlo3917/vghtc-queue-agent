@@ -3,6 +3,7 @@
 
     python3 tools/export_chat_log.py                     # 匯出路徑含 vghtc 的專案到 ./chat-log/
     python3 tools/export_chat_log.py --match vghtc --out ~/Downloads/VGHTC/chat-log
+    python3 tools/export_chat_log.py --mask-file data/chat_log_masks.txt   # 多遮自己列的字
     python3 tools/export_chat_log.py --list              # 只列出找得到的專案
     python3 tools/export_chat_log.py --selftest
 
@@ -22,6 +23,8 @@ MASKS = [
     (re.compile(r"(?i)\bbearer\s+[\w.~+/=-]{12,}"), "Bearer [已遮]"),
     (re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{120,}={0,2}"), "[已遮：長字串]"),
     (re.compile(r"\bU[0-9a-f]{32}\b"), "[已遮：LINE ID]"),
+    (re.compile(r"\b[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}\b"), "[已遮：帳單帳戶]"),
+    (re.compile(r"[\w-]+\.a\.run\.app"), "[已遮].a.run.app"),
     (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+\w"), "[已遮：email]"),
     (re.compile(r"/(?:Users|home)/[^/\s\"']+"), "~"),
 ]
@@ -89,6 +92,7 @@ def selftest():
     assert "a1a1" not in mask(fake) and "a1a1" not in mask("Authorization: Bearer " + "a1" * 20)
     assert mask("U" + "0f" * 16) == "[已遮：LINE ID]" and mask("/Users/someone/x.py") == "~/x.py"
     assert mask("還差 20 號，token 是憑證的意思") == "還差 20 號，token 是憑證的意思"
+    assert mask("billingAccounts/0A1B2C-3D4E5F-6A7B8C") == "billingAccounts/[已遮：帳單帳戶]" and "abc-xyz" not in mask("https://abc-xyz-uw.a.run.app/liff/")
     rows = [{"type": "user", "timestamp": "2026-12-14T01:00:00Z", "message": {"content": "你好<system-reminder>x</system-reminder>"}},
             {"type": "assistant", "timestamp": "2026-12-14T01:00:05Z", "message": {"content": [{"type": "text", "text": "嗨"}, {"type": "tool_use", "name": "Bash", "input": {"description": "跑測試"}}]}},
             {"type": "user", "message": {"content": [{"type": "tool_result", "content": "不匯出"}]}}, {"type": "summary"}]
@@ -102,9 +106,12 @@ def main():
     a = argparse.ArgumentParser(description="匯出 Claude Code 對話紀錄")
     a.add_argument("--src", default="~/.claude/projects"); a.add_argument("--match", default="vghtc")
     a.add_argument("--out", default="chat-log"); a.add_argument("--list", action="store_true"); a.add_argument("--selftest", action="store_true")
+    a.add_argument("--mask-file", help="自己要多遮的字，一行一個正規表示式（例如公司名稱）；這個檔不要進版本庫")
     a = a.parse_args()
     if a.selftest:
         return selftest()
+    if a.mask_file:
+        MASKS.extend((re.compile(p), "[已遮]") for p in Path(a.mask_file).expanduser().read_text(encoding="utf-8").split("\n") if p.strip())
     src = Path(a.src).expanduser()
     if not src.is_dir():
         sys.exit(f"找不到 {src}。這台電腦可能沒有用過 Claude Code，或紀錄已被清掉。")
